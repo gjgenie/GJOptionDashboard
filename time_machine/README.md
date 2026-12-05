@@ -23,3 +23,7 @@ Fixed-target fills use a five-minute OHLC limit-fill approximation. The exact mi
 The interactive grid supports column sorting and pagination. Cumulative P&L remains in chronological entry order even when rows are sorted; CSV download includes all rows in the direction filter, not just the visible page.
 
 Successful newly retrieved option chains are stored in `data/time_machine_chains/`, keyed by symbol, requested timestamp and expiry, and reused for entry or exit and other strikes in that same chain. Previously saved exact exit prices in `data/time_machine_option_quotes.csv` are also reused. Failed or invalid requests are not cached and can be retried. Older quote-only cache entries do not contain the original full chain.
+
+## Read-only GitHub Pages export
+
+Run `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python export_public_report.py` to build root `index.html`, `site-data/report.json`, and `site-data/trades.csv` from saved November results, without making Opstra requests. Optional arguments include `--start-date`, `--end-date`, `--risk-reward`, `--buffer-pct`, and `--fixed-target`. The report displays the exported settings and supports date and direction filters, sorting, pagination and CSV download; it cannot run a new backtest or retrieve prices. Re-run the exporter after updating local data or settings, and commit the three output files to update the site. Confirm redistribution rights before publishing data. Never commit `.auth/` or credentials.
