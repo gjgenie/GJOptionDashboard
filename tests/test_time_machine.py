@@ -125,3 +125,37 @@ def test_november_25_chart_comparison():
     assert [r['time'] for r in refs if r['time'].startswith('2026-11-25')]==['2026-11-25T09:35:00','2026-11-25T12:20:00']
     actual=[(t['direction'],t['entry_candle'].strftime('%H:%M'),t['exit_candle'].strftime('%H:%M'),t['exit_reason']) for t in trades if t['entry_candle'].date().isoformat()=='2026-11-25']
     assert actual==[('SELL','10:10','10:15','SL'),('BUY','10:30','12:20','Cycle Reset'),('SELL','12:30','13:40','Trail SL')]
+
+
+def test_december_3_and_4_chart_trade_times():
+    from time_machine.strategy import load_5m,run,tradingview_comparison_bars
+    raw=sum((load_5m(f'data/index_source/NIFTY50_1min_2026-{month}.csv') for month in ('10','11','12')),[])
+    trades,_=run(tradingview_comparison_bars(raw))
+    actual=[(t['entry_candle'].strftime('%Y-%m-%d %H:%M'),t['direction'],t['exit_candle'].strftime('%H:%M'),t['exit_reason']) for t in trades if '2026-12-03'<=str(t['entry_candle'].date())<='2026-12-04']
+    assert actual==[('2026-12-03 11:45','SELL','13:25','Trail SL'),('2026-12-04 11:30','BUY','12:05','SL'),('2026-12-04 12:25','SELL','13:45','Cycle Reset'),('2026-12-04 14:25','SELL','14:50','Universal Time Exit')]
+
+
+def test_operator_mode_uses_confirmed_prior_divergence_state():
+    from time_machine.strategy import load_5m,run,operator_states,tradingview_comparison_bars
+    bars=tradingview_comparison_bars(load_5m('data/index_source/NIFTY50_1min_2026-10.csv')+load_5m('data/index_source/NIFTY50_1min_2026-11.csv')+load_5m('data/index_source/NIFTY50_1min_2026-12.csv'))
+    states=operator_states(bars)
+    assert states[:500]==operator_states(bars[:500])
+    assert 'Buy on Dip' in states and 'Sell on Rise' in states
+    trades,_=run(bars,operator=True)
+    times={bar.start:i for i,bar in enumerate(bars)}
+    assert trades
+    for trade in trades:
+        assert states[times[trade['entry_candle']]]==('Buy on Dip' if trade['direction']=='BUY' else 'Sell on Rise')
+
+
+def test_tradingview_import_pairs_fills_and_uses_candle_close(tmp_path):
+    import pytest
+    from time_machine.tradingview import load_tradingview
+    path=tmp_path/'tv.csv'
+    path.write_text('Trade number,Type,Date and time,Signal,Price\n1,Exit long,2026-12-01 12:40,Trail SL,25940\n1,Entry long,2026-12-01 12:15,BUY,25979.35\n')
+    trade=load_tradingview(path)[0]
+    assert trade['direction']=='BUY' and trade['index_entry']==25979.35
+    assert trade['entry_candle']==datetime(2026,12,1,12,15) and trade['entry_time']==datetime(2026,12,1,12,20)
+    assert trade['exit_candle']==datetime(2026,12,1,12,40) and trade['exit_time']==datetime(2026,12,1,12,45)
+    path.write_text('Trade number,Type,Date and time,Signal,Price\n1,Entry long,2026-12-01 12:15,BUY,25979.35\n')
+    with pytest.raises(ValueError,match='Incomplete'):load_tradingview(path)

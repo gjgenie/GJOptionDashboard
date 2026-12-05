@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 from time_machine.strategy import load_5m, run, tradingview_comparison_bars
 from time_machine.prices import load_atm, enrich
+from time_machine.tradingview import load_tradingview
 from opstra_client import Client, StopCollection
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -15,8 +16,11 @@ ROOT = Path(__file__).resolve().parent.parent
 def calculate(settings, client_factory=None):
     if not isinstance(settings, dict): raise ValueError('Settings must be an object')
     trail=settings.get('trail', True)
+    operator=settings.get('operator', False)
     fetch=settings.get('fetch_missing', True)
-    if not isinstance(trail,bool) or not isinstance(fetch,bool): raise ValueError('Switches must be true or false')
+    source=settings.get('source','python')
+    if source not in ('python','tradingview'): raise ValueError('Unknown trade source')
+    if not isinstance(trail,bool) or not isinstance(fetch,bool) or not isinstance(operator,bool): raise ValueError('Switches must be true or false')
     try:
         rr=float(settings.get('risk_reward',6.0));buffer_pct=float(settings.get('buffer_pct',0.01))
     except (TypeError,ValueError): raise ValueError('Risk/reward and entry buffer must be numbers')
@@ -30,7 +34,10 @@ def calculate(settings, client_factory=None):
         end=date.fromisoformat(settings.get('end_date') or str(latest))
     except (TypeError, ValueError): raise ValueError('Dates must use YYYY-MM-DD')
     if start>end: raise ValueError('Start date must be on or before end date')
-    trades, refs=run(bars, buffer_pct=buffer_pct, risk_reward=rr, trail=trail)
+    if source=='tradingview':
+        trades=load_tradingview(ROOT/'data/tradingview_trades.csv');refs=[]
+    else:
+        trades, refs=run(bars, buffer_pct=buffer_pct, risk_reward=rr, trail=trail, operator=operator)
     # Run the full history first: the cycle anchor and position state need prior bars.
     trades=[trade for trade in trades if start <= trade['entry_time'].date() <= end]
     atm=load_atm(ROOT/'data/NIFTY_ATM_2026-11.csv')
@@ -67,7 +74,7 @@ def calculate(settings, client_factory=None):
             index_close=row['index_entry'] if label=='entry' else row['exit_bar_close']
             row[label+'_spot_difference']=str(Decimal(snap['meta.spotPrice'])-Decimal(str(index_close))) if snap and snap.get('meta.spotPrice') not in ('',None,'-') else ''
     completed=sum(r['status']=='Complete' for r in rows)
-    return {'settings':{'trail':trail,'risk_reward':rr,'buffer_pct':buffer_pct,'start_date':str(start),'end_date':str(end)},
+    return {'settings':{'source':source,'trail':trail,'operator':operator,'risk_reward':rr,'buffer_pct':buffer_pct,'start_date':str(start),'end_date':str(end)},
             'candles':len(bars),'reference_candles':len(refs),'trades':rows,
             'complete_option_prices':completed,'incomplete_option_prices':len(rows)-completed,
             'additional_opstra_requests':count,'warning':warning,

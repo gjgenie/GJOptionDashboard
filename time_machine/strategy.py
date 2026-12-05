@@ -37,7 +37,7 @@ def load_5m(path):
 
 
 def tradingview_comparison_bars(bars):
-    """Exclude suspect flat late bars in the November comparison dataset.
+    """Exclude suspect late bars in the November and December comparison datasets.
 
     On ordinary weekdays the source frequently repeats one price across both
     15:15 and 15:20, followed by a possibly adjusted close at 15:25. Excluding
@@ -47,7 +47,7 @@ def tradingview_comparison_bars(bars):
     """
     daily=defaultdict(dict)
     for bar in bars:
-        if bar.start.year==2026 and bar.start.month==11 and bar.start.weekday()<5 and bar.start.hour==15:
+        if bar.start.year==2026 and bar.start.month in (11,12) and bar.start.weekday()<5 and bar.start.hour==15:
             daily[bar.start.date()][bar.start.minute]=bar
     adjusted=set()
     for day, group in daily.items():
@@ -66,7 +66,37 @@ def fixed_target_fill(bar, direction, target):
     return None
 
 
-def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True):
+def operator_states(bars):
+    """RSI divergence state available to each bar before its close updates it."""
+    n=len(bars); rsis=[None]*n; gains=[]; losses=[]; avg_gain=avg_loss=None
+    for i in range(1,n):
+        change=bars[i].close-bars[i-1].close
+        gain=max(change,0);loss=max(-change,0)
+        if avg_gain is None:
+            gains.append(gain);losses.append(loss)
+            if len(gains)<14: continue
+            avg_gain=sum(gains)/14;avg_loss=sum(losses)/14
+        else:
+            avg_gain=(avg_gain*13+gain)/14;avg_loss=(avg_loss*13+loss)/14
+        rsis[i]=100 if avg_loss==0 and avg_gain>0 else 0 if avg_gain==0 and avg_loss>0 else 50 if avg_loss==avg_gain==0 else 100-100/(1+avg_gain/avg_loss)
+    result=[];state='Neutral';last_low=last_high=None
+    for i in range(n):
+        result.append(state)  # Pine updates divStatus after entry checks on the bar.
+        j=i-5
+        if j<5 or any(v is None for v in rsis[j-5:i+1]): continue
+        v=rsis[j]; left=rsis[j-5:j]; right=rsis[j+1:i+1]
+        low=all(v<=x for x in left) and all(v<x for x in right)
+        high=all(v>=x for x in left) and all(v>x for x in right)
+        if low:
+            if last_low and 5<=i-last_low[0]-1<=60 and v>last_low[1] and bars[j].low<last_low[2]:state='Buy on Dip'
+            last_low=(i,v,bars[j].low)
+        if high:
+            if last_high and 5<=i-last_high[0]-1<=60 and v<last_high[1] and bars[j].high>last_high[2]:state='Sell on Rise'
+            last_high=(i,v,bars[j].high)
+    return result
+
+
+def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False):
     """Return index trades and cycle reference bars. Times are IST naive.
 
     Implements NIFTY's 33-bar cycle, monthly window anchor, breakout/retrace,
@@ -77,6 +107,7 @@ def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True):
     if buffer_pct < 0 or risk_reward <= 0:
         raise ValueError('Entry buffer must be nonnegative and reward must be positive')
     trades=[]; refs=[]; pos=None; anchor=None; month=None
+    operator_by_bar=operator_states(bars) if operator else None
     window=False; day_high=day_low=None; hi_start=lo_start=None; hi_checked=lo_checked=False
     intraday_high=intraday_low=None; open_idx=None
     captured=False; allow=True; buy_done=sell_done=False; locked=False
@@ -126,13 +157,13 @@ def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True):
         # The original submits market orders on the confirmed bar, not stop orders.
         new_entry=False
         if not locked and not cycle and not exit_bar and signal_session and pos is None:
-            if buy_direct or buy_ret:
+            if (buy_direct or buy_ret) and (not operator or operator_by_bar[i]=='Buy on Dip'):
                 trigger=(buy_high if buy_direct else buy_retrace_high)*(1+buffer_pct/100)
                 stop=min(low_swing,ref_low); risk=trigger-stop
                 if risk>0:
                     pos={'direction':'BUY','reference_candle':ref_time,'signal_candle':bars[buy_bar].start,'entry_candle':b.start,'entry_time':b.start+timedelta(minutes=5),'index_entry':b.close,'trigger_level':trigger,'stop':stop,'initial_stop':stop,'risk':risk,'target':trigger+risk_reward*risk,'t_hits':[False]*5}
                     new_entry=True;buy_break=buy_retrace=sell_break=sell_retrace=False
-            elif sell_direct or sell_ret:
+            elif (sell_direct or sell_ret) and (not operator or operator_by_bar[i]=='Sell on Rise'):
                 trigger=(sell_low if sell_direct else sell_retrace_low)*(1-buffer_pct/100)
                 stop=max(high_swing,ref_high);risk=stop-trigger
                 if risk>0:
