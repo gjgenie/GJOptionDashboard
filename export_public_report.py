@@ -18,7 +18,7 @@ def replace_once(text, old, new):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--start-date',default='2026-11-01')
-    p.add_argument('--end-date',default='2026-11-30')
+    p.add_argument('--end-date',default='2026-12-04')
     p.add_argument('--risk-reward',type=float,default=6.0)
     p.add_argument('--buffer-pct',type=float,default=0.01)
     p.add_argument('--fixed-target',action='store_true')
@@ -35,7 +35,7 @@ def main():
         writer=csv.DictWriter(f,fieldnames=keys,extrasaction='ignore');writer.writeheader();writer.writerows(rows)
     template=(ROOT/'time_machine/index.html').read_text()
     template=replace_once(template,'<title>GJ Index Time Machine</title>','<title>GJ Index Time Machine · Saved report</title>')
-    template=replace_once(template,'NIFTY option backtest · 5-minute index candles · November 2026','Saved NIFTY option backtest · 5-minute index candles · Read-only report')
+    template=replace_once(template,'NIFTY option backtest · 5-minute index candles · Through 4 December 2026','Saved NIFTY option backtest · 5-minute index candles · Read-only report')
     start=template.index('<div class="layout"><aside')
     end=template.index('<section class="panel"><div class="toolbar">',start)
     template=template[:start]+'''<div class="layout"><aside class="panel settings"><h2>Report filters</h2><form id="settings">

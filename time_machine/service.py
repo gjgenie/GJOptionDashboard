@@ -22,7 +22,7 @@ def calculate(settings, client_factory=None):
     except (TypeError,ValueError): raise ValueError('Risk/reward and entry buffer must be numbers')
     if not math.isfinite(rr) or not 0 < rr <= 100: raise ValueError('Risk/reward must be greater than 0 and at most 100')
     if not math.isfinite(buffer_pct) or not 0 <= buffer_pct <= 1: raise ValueError('Entry buffer must be between 0 and 1 percent')
-    bars=tradingview_comparison_bars(load_5m(ROOT/'data/index_source/NIFTY50_1min_2026-10.csv') + load_5m(ROOT/'data/index_source/NIFTY50_1min_2026-11.csv'))
+    bars=tradingview_comparison_bars(load_5m(ROOT/'data/index_source/NIFTY50_1min_2026-10.csv') + load_5m(ROOT/'data/index_source/NIFTY50_1min_2026-11.csv') + load_5m(ROOT/'data/index_source/NIFTY50_1min_2026-12.csv'))
     if not bars: raise ValueError('No index candles available')
     latest=bars[-1].start.date()
     try:
@@ -34,7 +34,8 @@ def calculate(settings, client_factory=None):
     # Run the full history first: the cycle anchor and position state need prior bars.
     trades=[trade for trade in trades if start <= trade['entry_time'].date() <= end]
     atm=load_atm(ROOT/'data/NIFTY_ATM_2026-11.csv')
-    args=(trades, atm, ROOT/'calendar_november_2026.csv')
+    atm.update(load_atm(ROOT/'data/NIFTY_ATM_2026-12.csv'))
+    args=(trades, atm, ROOT/'calendar_backtest.csv')
     opts={'cache_path': ROOT/'data/time_machine_option_quotes.csv'}
     client=None; warning=''
     if fetch:
