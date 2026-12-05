@@ -1,0 +1,127 @@
+from datetime import datetime
+from pathlib import Path
+import csv, sys
+from zoneinfo import ZoneInfo
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from time_machine.prices import enrich
+from time_machine.strategy import load_5m
+
+
+def test_locks_strike_and_fetches_original_contract(tmp_path):
+    cal=tmp_path/'calendar.csv'
+    cal.write_text('date,status,expiry\n2026-11-20,OPEN,2026-11-23\n')
+    entry=datetime(2026,11,20,10,0);exit_=datetime(2026,11,20,10,5)
+    ts=lambda x:int(x.replace(tzinfo=ZoneInfo('Asia/Kolkata')).timestamp())
+    atm={ts(entry):{'expiry':'2026-11-23','strike.Strikes':'25000','strike.CallLTP':'100'},ts(exit_):{'expiry':'2026-11-23','strike.Strikes':'25050','strike.CallLTP':'999'}}
+    trade={'direction':'BUY','entry_time':entry,'exit_time':exit_}
+    no_api,_=enrich([trade],atm,cal)
+    assert no_api[0]['option_entry']=='100' and no_api[0]['option_exit']==''
+    class Client:
+        def fetch(self,dt,symbol,expiry): return {'optionchaindata':[{'Strikes':25000,'CallLTP':150},{'Strikes':25050,'CallLTP':999}]}
+    result,count=enrich([trade],atm,cal,Client())
+    assert count==1 and result[0]['option_exit']=='150' and result[0]['option_points']=='50'
+
+
+def test_aggregate_and_reject_incomplete_candles(tmp_path):
+    import pytest
+    path=tmp_path/'source.csv'
+    rows=['Timestamp,Open,High,Low,Close']
+    for i in range(5):rows.append(f'2026-11-20T09:{15+i}:00,{100+i},{102+i},{99+i},{101+i}')
+    path.write_text('\n'.join(rows))
+    b=load_5m(path)[0]
+    assert (b.open,b.high,b.low,b.close)==(100,106,99,105)
+    path.write_text('\n'.join(rows[:-1]))
+    with pytest.raises(ValueError,match='Incomplete'):load_5m(path)
+
+
+def test_exit_cache_reuses_exact_quote_without_network(tmp_path):
+    cal=tmp_path/'calendar.csv'; cal.write_text('date,status,expiry\n2026-11-20,OPEN,2026-11-23\n')
+    entry=datetime(2026,11,20,10);exit_=datetime(2026,11,20,10,5)
+    ts=lambda x:int(x.replace(tzinfo=ZoneInfo('Asia/Kolkata')).timestamp())
+    atm={ts(entry):{'expiry':'2026-11-23','strike.Strikes':'25000','strike.PutLTP':'0'}}
+    cache=tmp_path/'quotes.csv'; cache.write_text(f'requested_timestamp,expiry,strike,option_type,price,provenance\n{ts(exit_)},2026-11-23,25000,PE,17.5,test\n')
+    out,calls=enrich([{'direction':'SELL','entry_time':entry,'exit_time':exit_}],atm,cal,cache_path=cache)
+    assert calls==0 and out[0]['option_entry']=='0' and out[0]['option_exit']=='17.5'
+
+
+def test_full_chain_is_saved_and_reused_for_entries_and_other_strikes(tmp_path):
+    cal=tmp_path/'calendar.csv'; cal.write_text('date,status,expiry\n2026-11-20,OPEN,2026-11-23\n')
+    entry=datetime(2026,11,20,10); exit_=datetime(2026,11,20,10,5)
+    cache=tmp_path/'quotes.csv'
+    class Client:
+        def __init__(self): self.count=0
+        def fetch(self,dt,symbol,expiry):
+            self.count+=1
+            return {'spotPrice':25000,'optionchaindata':[{'Strikes':25000,'CallLTP':100,'PutLTP':101},{'Strikes':25050,'CallLTP':50,'PutLTP':150}]}
+    client=Client(); trade={'direction':'BUY','entry_time':entry,'exit_time':exit_}
+    first,calls=enrich([trade],{},cal,client,cache)
+    assert calls==2 and client.count==2 and first[0]['option_entry']=='100' and first[0]['option_exit']=='100'
+    class NoNetwork:
+        def fetch(self,*args): raise AssertionError('Already saved chain must not be fetched again')
+    second,calls=enrich([trade],{},cal,NoNetwork(),cache)
+    assert calls==0 and second[0]['status']=='Complete'
+    # A different entry strike can reuse the full exit chain even when its
+    # individual exit quote was never cached.
+    timestamp=int(entry.replace(tzinfo=ZoneInfo('Asia/Kolkata')).timestamp())
+    atm={timestamp:{'expiry':'2026-11-23','strike.Strikes':'25050','strike.CallLTP':'45'}}
+    third,calls=enrich([trade],atm,cal,NoNetwork(),cache)
+    assert calls==0 and third[0]['option_exit']=='50'
+
+
+def test_fixed_limit_fill_and_gap_behavior():
+    from time_machine.strategy import Bar, fixed_target_fill
+    b=Bar(datetime(2026,11,20,10),100,110,90,101)
+    assert fixed_target_fill(b,'BUY',105)==105
+    assert fixed_target_fill(b,'SELL',95)==95
+    assert fixed_target_fill(b,'BUY',111) is None
+    above=Bar(datetime(2026,11,20,10),108,110,107,109)
+    assert fixed_target_fill(above,'BUY',105)==108
+    below=Bar(datetime(2026,11,20,10),92,94,90,91)
+    assert fixed_target_fill(below,'SELL',95)==92
+
+
+def test_backtest_settings_change_fixed_targets():
+    from time_machine.strategy import load_5m, run
+    bars=load_5m('data/index_source/NIFTY50_1min_2026-11.csv')
+    fixed_one,_=run(bars,trail=False,risk_reward=1)
+    fixed_two,_=run(bars,trail=False,risk_reward=2)
+    trailing_one,_=run(bars,trail=True,risk_reward=1)
+    trailing_two,_=run(bars,trail=True,risk_reward=2)
+    assert sum(t['exit_reason']=='TP' for t in fixed_one) != sum(t['exit_reason']=='TP' for t in fixed_two)
+    assert [(t['entry_time'],t['exit_time'],t['exit_reason']) for t in trailing_one]==[(t['entry_time'],t['exit_time'],t['exit_reason']) for t in trailing_two]
+    assert all(t['exit_time_quality']=='5m bar-close proxy for intrabar target' for t in fixed_one if t['exit_reason']=='TP')
+
+
+def test_date_range_filters_after_strategy_calculation():
+    import pytest
+    from time_machine.service import calculate
+    all_rows=calculate({'fetch_missing':False,'start_date':'2026-11-01','end_date':'2026-11-30'})
+    selected=calculate({'fetch_missing':False,'start_date':'2026-11-04','end_date':'2026-11-05'})
+    expected=[r for r in all_rows['trades'] if '2026-11-04' <= r['entry_time'][:10] <= '2026-11-05']
+    assert [(r['entry_time'],r['reference_candle']) for r in selected['trades']]==[(r['entry_time'],r['reference_candle']) for r in expected]
+    default=calculate({'fetch_missing':False})
+    from datetime import date
+    assert (date.fromisoformat(default['settings']['end_date'])-date.fromisoformat(default['settings']['start_date'])).days==6
+    with pytest.raises(ValueError,match='Start date'):
+        calculate({'fetch_missing':False,'start_date':'2026-11-05','end_date':'2026-11-04'})
+
+
+def test_november_four_chart_comparison():
+    from time_machine.strategy import load_5m, run, tradingview_comparison_bars
+    raw=load_5m('data/index_source/NIFTY50_1min_2026-10.csv')+load_5m('data/index_source/NIFTY50_1min_2026-11.csv')
+    bars=tradingview_comparison_bars(raw)
+    assert sum(b.start.date().isoformat()=='2026-11-03' for b in raw)-sum(b.start.date().isoformat()=='2026-11-03' for b in bars)==3
+    trades,refs=run(bars)
+    assert [r['time'] for r in refs if r['time'].startswith('2026-11-04')]==['2026-11-04T11:30:00','2026-11-04T14:15:00']
+    short=next(t for t in trades if t['entry_candle']==datetime(2026,11,4,11,55))
+    assert short['direction']=='SELL' and short['index_entry']==23763.5
+    assert short['exit_candle']==datetime(2026,11,4,13,5) and short['exit_reason']=='SL'
+
+
+def test_november_25_chart_comparison():
+    from time_machine.strategy import load_5m, run, tradingview_comparison_bars
+    raw=load_5m('data/index_source/NIFTY50_1min_2026-10.csv')+load_5m('data/index_source/NIFTY50_1min_2026-11.csv')
+    trades,refs=run(tradingview_comparison_bars(raw))
+    assert [r['time'] for r in refs if r['time'].startswith('2026-11-25')]==['2026-11-25T09:35:00','2026-11-25T12:20:00']
+    actual=[(t['direction'],t['entry_candle'].strftime('%H:%M'),t['exit_candle'].strftime('%H:%M'),t['exit_reason']) for t in trades if t['entry_candle'].date().isoformat()=='2026-11-25']
+    assert actual==[('SELL','10:10','10:15','SL'),('BUY','10:30','12:20','Cycle Reset'),('SELL','12:30','13:40','Trail SL')]

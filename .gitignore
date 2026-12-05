@@ -221,3 +221,19 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Historical options collector
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+data/
+logs/
+checkpoints/
+reports/*.csv
+reports/*.json
+
+.DS_Store
+
+# Local browser authentication state
+.auth/

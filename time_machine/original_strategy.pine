@@ -1,0 +1,1094 @@
+//@version=6
+strategy("GJ Index Time Machine V3",
+     overlay=true,
+     pyramiding=0,
+     process_orders_on_close=true,
+     calc_on_every_tick=true,
+     max_lines_count=500,
+     max_boxes_count=50,
+     max_labels_count=100)
+
+enableTrailSL = input.bool(true, "Enable Trailing SL", group="Time Machine")
+showOperator = input.bool(false, "Operator Mode", group="Time Machine")
+entryBufferPct = input.float(0.01, "Entry Buffer %", step=0.01, group="Time Machine")
+rrInput = input.float(6.0, "Risk : Reward", step=0.1, group="Time Machine")
+
+exitHour = str.contains(syminfo.ticker, "SENSEX") or str.contains(syminfo.ticker, "CNXFINANCE") ? 15 : 14
+exitMinute = str.contains(syminfo.ticker, "SENSEX") or str.contains(syminfo.ticker, "CNXFINANCE") ? 05 : 55
+swingLen = 12//input.int(12, "SL Range", group="Time Machine")
+
+
+showT1 = true
+showT2 = true
+showT3 = true
+showT4 = true
+showT5 = true
+
+operateSession = false//input.bool(false, "Q-Mode", group="Time Machine")
+
+showTable = input.bool(true, "Show Table", group="Time Machine")
+
+// NIFTY HEDGE INPUTS
+showHedgeDashboard =false //input.bool(false, "Enable Time Machine Hedges", group="Time Machine Hedges")
+hedgeTargetPct = 20 //input.float(20.0, "Hedge Premium Percentage (%)", minval=0.1, step=0.1, group="Time Machine Hedges")
+hedgeStrikeStep = 50 // input.int(50, "NIFTY Strike Step", minval=50, step=50, group="Time Machine Hedges")
+hedgeBaseAtm = 25150//input.int(25150, "Hedge Base ATM Reference", minval=50, step=50, group="Time Machine Hedges")
+hedgeRange =500// input.int(500, "Hedge Strike Range (Points)", options=[250, 500], group="Time Machine Hedges")
+hedgeExpiryMode = "AUTO" //input.string("AUTO", "Expiry Mode", options=["AUTO", "MANUAL"], group="Time Machine Hedges")
+hedgeManualExpiry = ""//input.string("YYMMDD", "Manual Expiry (YYMMDD)", group="Time Machine Hedges")
+
+mockRR = 3.0
+tradeSession1 = "0915-1000"
+tradeSession2 = "1300-1500"
+longEntryMsg = "1"
+shortEntryMsg = "2"
+longExitMsg = "-1"
+shortExitMsg = "-2"
+inSession1 = not na(time(timeframe.period, tradeSession1))
+inSession2 = not na(time(timeframe.period, tradeSession2))
+defaultSession = not na(time(timeframe.period, "0915-1520"))
+signalSession = operateSession ? (inSession1 or inSession2) : defaultSession
+tradeSession = defaultSession
+
+buyBuffer(price) =>
+    price + (price * entryBufferPct / 100)
+
+sellBuffer(price) =>
+    price - (price * entryBufferPct / 100)
+
+// 42-CANDLE INPUTS
+boxColor = color.new(color.blue, 80)
+borderColor = color.new(color.blue, 20)
+highColor = color.new(color.green, 0)
+lowColor = color.new(color.red, 0)
+vlineColor = color.new(color.gray, 30)
+labelOn = true
+
+// AUTO CYCLE LENGTH
+cycleLen =
+     str.contains(syminfo.ticker, "NIFTY") and not str.contains(syminfo.ticker, "BANKNIFTY") ? 33 :
+     str.contains(syminfo.ticker, "CNXFINANCE") ? 42 :
+     (str.contains(syminfo.ticker, "BANKNIFTY") or str.contains(syminfo.ticker, "SENSEX")) ? 36 :
+     42
+
+// INTRADAY HIGH/LOW
+var float intradayHigh = na
+var float intradayLow = na
+var int bar915Index = na
+
+isMarketOpen915 = hour == 9 and minute == 15
+
+if isMarketOpen915
+    intradayHigh := high
+    intradayLow := low
+    bar915Index := bar_index
+
+if not na(bar915Index) and bar_index >= bar915Index
+    intradayHigh := math.max(intradayHigh, high)
+    intradayLow := math.min(intradayLow, low)
+
+swingCrossesSession() =>
+    na(bar915Index) or (bar_index - swingLen + 1) < bar915Index
+
+// TIME MACHINE VARIABLES
+var float refHigh = na
+var float refLow = na
+var bool rangeCaptured = false
+var bool allowTrading = true
+var bool buyDone = false
+var bool sellDone = false
+var float longSL = na
+var float shortSL = na
+var float longRisk = na
+var float shortRisk = na
+var float trailSL = na
+var bool buySignalMarked = false
+var bool sellSignalMarked = false
+
+// RETRACE VARIABLES
+var bool buyBreakoutDone = false
+var bool buyRetraceDone = false
+var float buyRetraceHigh = na
+var bool sellBreakoutDone = false
+var bool sellRetraceDone = false
+var float sellRetraceLow = na
+
+var bool t1Hit = false
+var bool t2Hit = false
+var bool t3Hit = false
+var bool t4Hit = false
+var bool t5Hit = false
+
+var line refHighLine = na
+var line refLowLine = na
+var float buyBreakoutCandleHigh = na
+var float sellBreakoutCandleLow = na
+var float tradeEntryPrice = na
+var bool pendingLong = false
+var bool pendingShort = false
+var string divStatus = "Neutral"
+
+var line entryLine = na
+var line slLine = na
+var line targetLine = na
+var label entryLbl = na
+var label slLbl = na
+var label tgtLbl = na
+
+var float t1 = na
+var float t2 = na
+var float t3 = na
+var float t4 = na
+var float t5 = na
+
+var line t1Line = na
+var line t2Line = na
+var line t3Line = na
+var line t4Line = na
+var line t5Line = na
+
+var label t1Lbl = na
+var label t2Lbl = na
+var label t3Lbl = na
+var label t4Lbl = na
+var label t5Lbl = na
+
+var int buyBreakoutBar = na
+var int sellBreakoutBar = na
+var bool readyForNewTrade = true
+varip bool cycleTradeLocked = false
+
+var line mockEntryLine = na
+var line mockSLLine = na
+var line mockTgtLine = na
+var label mockEntryLbl = na
+var label mockSLLbl = na
+var label mockTgtLbl = na
+
+f_clearLines() =>
+    if not na(entryLine)
+        line.delete(entryLine)
+    if not na(slLine)
+        line.delete(slLine)
+    if not na(targetLine)
+        line.delete(targetLine)
+    if not na(entryLbl)
+        label.delete(entryLbl)
+    if not na(slLbl)
+        label.delete(slLbl)
+    if not na(tgtLbl)
+        label.delete(tgtLbl)
+
+f_clearMock() =>
+    if not na(mockEntryLine)
+        line.delete(mockEntryLine)
+    if not na(mockSLLine)
+        line.delete(mockSLLine)
+    if not na(mockTgtLine)
+        line.delete(mockTgtLine)
+    if not na(mockEntryLbl)
+        label.delete(mockEntryLbl)
+    if not na(mockSLLbl)
+        label.delete(mockSLLbl)
+    if not na(mockTgtLbl)
+        label.delete(mockTgtLbl)
+
+f_clearTLines() =>
+    if not na(t1Line)
+        line.delete(t1Line)
+    if not na(t2Line)
+        line.delete(t2Line)
+    if not na(t3Line)
+        line.delete(t3Line)
+    if not na(t4Line)
+        line.delete(t4Line)
+    if not na(t5Line)
+        line.delete(t5Line)
+    if not na(t1Lbl)
+        label.delete(t1Lbl)
+    if not na(t2Lbl)
+        label.delete(t2Lbl)
+    if not na(t3Lbl)
+        label.delete(t3Lbl)
+    if not na(t4Lbl)
+        label.delete(t4Lbl)
+    if not na(t5Lbl)
+        label.delete(t5Lbl)
+
+var array<int> vlineAnchor = array.new<int>(1, na)
+anchor = array.get(vlineAnchor, 0)
+
+isExitCandle = hour(time_close, "Asia/Kolkata") == exitHour and minute(time_close, "Asia/Kolkata") == exitMinute
+
+totalClosed = strategy.closedtrades
+newTradeClosed = totalClosed > totalClosed[1]
+
+isCycleRef = not na(anchor) and bar_index > anchor and (bar_index - anchor) % cycleLen == 0 and dayofmonth == dayofmonth[1] and (hour < exitHour or (hour == exitHour and minute < exitMinute)) and signalSession
+
+isRefCandle = not na(anchor) and bar_index > anchor and (bar_index - anchor) % cycleLen == 0 and dayofmonth == dayofmonth[1] and (hour < exitHour or (hour == exitHour and minute <= exitMinute)) and signalSession
+
+if newTradeClosed
+    lastComment = strategy.closedtrades.exit_comment(totalClosed - 1)
+    lastId = strategy.closedtrades.entry_id(totalClosed - 1)
+
+    if lastComment == "Trail SL"
+        cycleTradeLocked := true
+
+        strategy.cancel("BUY")
+        strategy.cancel("SELL")
+
+        buyBreakoutDone := false
+        buyRetraceDone := false
+        buyRetraceHigh := na
+        buyBreakoutCandleHigh := na
+        buyBreakoutBar := na
+
+        sellBreakoutDone := false
+        sellRetraceDone := false
+        sellRetraceLow := na
+        sellBreakoutCandleLow := na
+        sellBreakoutBar := na
+
+        pendingLong := false
+        pendingShort := false
+
+        f_clearMock()
+
+    if lastComment == "TP"
+        if lastId == "BUY"
+            buyDone := true
+            buyBreakoutDone := false
+            buyRetraceDone := false
+            buyRetraceHigh := na
+            buyBreakoutCandleHigh := na
+        if lastId == "SELL"
+            sellDone := true
+            sellBreakoutDone := false
+            sellRetraceDone := false
+            sellRetraceLow := na
+            sellBreakoutCandleLow := na
+
+if isRefCandle
+    strategy.cancel("BUY")
+    strategy.cancel("SELL")
+    refHigh := high
+    refLow := low
+    rangeCaptured := true
+    allowTrading := true
+    buyDone := false
+    sellDone := false
+    buySignalMarked := false
+    sellSignalMarked := false
+    buyBreakoutDone := false
+    buyRetraceDone := false
+    buyRetraceHigh := na
+    sellBreakoutDone := false
+    sellRetraceDone := false
+    sellRetraceLow := na
+    buyBreakoutBar := na
+    sellBreakoutBar := na
+    buyBreakoutCandleHigh := na
+    sellBreakoutCandleLow := na
+
+// SWING CALCULATIONS
+barsIntoSession = na(bar915Index) ? 0 : bar_index - bar915Index
+
+swingLow = (na(bar915Index) or barsIntoSession < swingLen) ? intradayLow : math.max(ta.lowest(low, swingLen), intradayLow)
+
+swingHigh = (na(bar915Index) or barsIntoSession < swingLen) ? intradayHigh : math.min(ta.highest(high, swingLen), intradayHigh)
+
+// BREAKOUT DETECTION
+
+if not cycleTradeLocked and rangeCaptured and allowTrading and not buyDone and readyForNewTrade and strategy.position_size == 0 and not isCycleRef and signalSession and barstate.isconfirmed
+    if not buyBreakoutDone and close > refHigh
+        buyBreakoutDone := true
+        buyRetraceDone := false
+        buyRetraceHigh := na
+        buyBreakoutBar := bar_index
+        buyBreakoutCandleHigh := high
+
+if not cycleTradeLocked and rangeCaptured and allowTrading and not sellDone and readyForNewTrade and strategy.position_size == 0 and not isCycleRef and signalSession and barstate.isconfirmed
+    if not sellBreakoutDone and close < refLow
+        sellBreakoutDone := true
+        sellRetraceDone := false
+        sellBreakoutBar := bar_index
+        sellRetraceLow := na
+        sellBreakoutCandleLow := low
+
+// RETRACE DETECTION
+if buyBreakoutDone and not buyRetraceDone and not buyDone and readyForNewTrade and not na(buyBreakoutBar) and tradeSession and barstate.isconfirmed
+    if bar_index > buyBreakoutBar and low <= refHigh
+        buyRetraceDone := true
+        buyRetraceHigh := high
+
+if sellBreakoutDone and not sellRetraceDone and not sellDone and readyForNewTrade and not na(sellBreakoutBar) and tradeSession and barstate.isconfirmed
+    if bar_index > sellBreakoutBar and high >= refLow
+        sellRetraceDone := true
+        sellRetraceLow := low
+
+// ENTRY CONDITIONS
+buyCondDirect = rangeCaptured and allowTrading and not buyDone and buyBreakoutDone and not na(buyBreakoutCandleHigh) and high > buyBuffer(buyBreakoutCandleHigh) and readyForNewTrade and not isCycleRef
+
+buyCondRetrace = rangeCaptured and allowTrading and not buyDone and buyRetraceDone and not na(buyRetraceHigh) and not na(buyBreakoutBar) and bar_index > buyBreakoutBar and high > buyBuffer(buyRetraceHigh) and readyForNewTrade and not isCycleRef
+
+sellCondDirect = rangeCaptured and allowTrading and not sellDone and sellBreakoutDone and not na(sellBreakoutCandleLow) and low < sellBuffer(sellBreakoutCandleLow) and readyForNewTrade and not isCycleRef
+
+sellCondRetrace = rangeCaptured and allowTrading and not sellDone and sellRetraceDone and not na(sellRetraceLow) and not na(sellBreakoutBar) and bar_index > sellBreakoutBar and low < sellBuffer(sellRetraceLow) and readyForNewTrade and not isCycleRef
+
+buyCond = not cycleTradeLocked and (buyCondDirect or buyCondRetrace) and not isCycleRef and not isExitCandle and tradeSession and (not showOperator or divStatus == "Buy on Dip")
+
+sellCond = not cycleTradeLocked and (sellCondDirect or sellCondRetrace) and not isCycleRef and not isExitCandle and tradeSession and (not showOperator or divStatus == "Sell on Rise")
+
+// =====================================================
+// NIFTY HEDGE ENGINE
+// =====================================================
+
+string HEDGE_TZ = "Asia/Kolkata"
+
+bool hedgeIsNifty = str.contains(syminfo.ticker, "NIFTY") and not str.contains(syminfo.ticker, "BANKNIFTY")
+
+// Use the current calendar expiry as a stable option-data universe for the entire script run.
+// For historical/replay testing, use MANUAL with the historical contract expiry.
+int hedgeDaysToTuesday = (dayofweek.tuesday - dayofweek(timenow, HEDGE_TZ) + 7) % 7
+int hedgeExpiryTs = timestamp(HEDGE_TZ, year(timenow, HEDGE_TZ), month(timenow, HEDGE_TZ), dayofmonth(timenow, HEDGE_TZ) + hedgeDaysToTuesday, 0, 0)
+if year(hedgeExpiryTs, HEDGE_TZ) == 2026 and month(hedgeExpiryTs, HEDGE_TZ) == 11 and (dayofmonth(hedgeExpiryTs, HEDGE_TZ) == 10 or dayofmonth(hedgeExpiryTs, HEDGE_TZ) == 24)
+    hedgeExpiryTs -= 86400000
+string hedgeAutoExpiry = str.tostring(year(hedgeExpiryTs, HEDGE_TZ) % 100, "00") + str.tostring(month(hedgeExpiryTs, HEDGE_TZ), "00") + str.tostring(dayofmonth(hedgeExpiryTs, HEDGE_TZ), "00")
+string hedgeExpiry = hedgeExpiryMode == "AUTO" ? hedgeAutoExpiry : hedgeManualExpiry
+
+// =====================================================
+// PRELOADED OPTION UNIVERSE - MAX 22 UNIQUE REQUESTS
+// =====================================================
+// PE: Base ATM - 500 through Base ATM (11 contracts)
+// CE: Base ATM through Base ATM + 500 (11 contracts)
+// hedgeRange=250 limits candidate selection; requests remain preloaded.
+// The input Base ATM must cover the live short-leg ATM and its hedge candidates.
+// No request.security() is executed inside a master entry block.
+array<int> hedgePutStrikes = array.new_int()
+array<float> hedgePutPrices = array.new_float()
+array<int> hedgeCallStrikes = array.new_int()
+array<float> hedgeCallPrices = array.new_float()
+
+if showHedgeDashboard and hedgeIsNifty
+    for offset = 0 to 10
+        int putStrike = hedgeBaseAtm - offset * hedgeStrikeStep
+        int callStrike = hedgeBaseAtm + offset * hedgeStrikeStep
+        string putSymbol = "NSE:NIFTY" + hedgeExpiry + "P" + str.tostring(putStrike)
+        string callSymbol = "NSE:NIFTY" + hedgeExpiry + "C" + str.tostring(callStrike)
+        float putPrice = request.security(putSymbol, "5", close, ignore_invalid_symbol=true)
+        float callPrice = request.security(callSymbol, "5", close, ignore_invalid_symbol=true)
+        array.push(hedgePutStrikes, putStrike)
+        array.push(hedgePutPrices, putPrice)
+        array.push(hedgeCallStrikes, callStrike)
+        array.push(hedgeCallPrices, callPrice)
+
+f_getCachedPrice(int strike, array<int> strikes, array<float> prices) =>
+    float result = na
+    if not na(strike)
+        for i = 0 to array.size(strikes) - 1
+            if array.get(strikes, i) == strike
+                result := array.get(prices, i)
+                break
+    result
+
+// Find the eligible OTM hedge premium nearest to 20% of the short premium.
+// No symbol is requested here; all prices come from the preloaded arrays.
+f_getNiftyHedge(bool isBuy, int atmStrike, string exp) =>
+    array<int> candidates = isBuy ? hedgePutStrikes : hedgeCallStrikes
+    array<float> premiums = isBuy ? hedgePutPrices : hedgeCallPrices
+    float shortPremium = f_getCachedPrice(atmStrike, candidates, premiums)
+    float targetPremium = not na(shortPremium) and shortPremium > 0 ? shortPremium * hedgeTargetPct / 100.0 : na
+    int selectedStrike = na
+    float selectedPremium = na
+    float bestDiff = 1e10
+    if not na(targetPremium)
+        for i = 0 to array.size(candidates) - 1
+            int candidateStrike = array.get(candidates, i)
+            float candidatePremium = array.get(premiums, i)
+            int distance = math.abs(candidateStrike - atmStrike)
+            bool correctSide = isBuy ? candidateStrike < atmStrike : candidateStrike > atmStrike
+            if correctSide and distance <= hedgeRange and not na(candidatePremium) and candidatePremium > 0
+                float diff = math.abs(candidatePremium - targetPremium)
+                if diff < bestDiff
+                    bestDiff := diff
+                    selectedStrike := candidateStrike
+                    selectedPremium := candidatePremium
+    string typeCode = isBuy ? "P" : "C"
+    string shortTicker = "NSE:NIFTY" + exp + typeCode + str.tostring(atmStrike)
+    string selectedTicker = na(selectedStrike) ? "" : "NSE:NIFTY" + exp + typeCode + str.tostring(selectedStrike)
+    [shortTicker, selectedTicker, shortPremium, selectedStrike, selectedPremium]
+
+// PERSISTENT HEDGE VALUES
+varip bool hedgeCaptured = false
+varip bool hedgeIsBuy = false
+varip int hedgeSignalBar = na
+varip int hedgeEntryTime = na
+varip int hedgeAtmStrike = na
+varip int hedgeSelectedStrike = na
+varip float hedgeShortEntry = na
+varip float hedgeSelectedEntry = na
+varip string hedgeLockedExpiry = ""
+varip string hedgeShortTicker = syminfo.tickerid
+varip string hedgeSelectedTicker = syminfo.tickerid
+varip string hedgeDataStatus = "WAITING FOR ENTRY"
+
+// Record the actual strategy fill time, not the earlier breakout/signal time.
+if strategy.position_size != 0 and strategy.position_size[1] == 0 and hedgeCaptured
+    hedgeEntryTime := strategy.opentrades.entry_time(strategy.opentrades - 1)
+
+// Clear the previous hedge snapshot after SL, target, cycle reset, or universal exit.
+// The next master entry will capture a fresh hedge structure.
+if newTradeClosed and hedgeCaptured
+    hedgeCaptured := false
+    hedgeIsBuy := false
+    hedgeSignalBar := na
+    hedgeEntryTime := na
+    hedgeAtmStrike := na
+    hedgeSelectedStrike := na
+    hedgeShortEntry := na
+    hedgeSelectedEntry := na
+    hedgeLockedExpiry := ""
+    hedgeShortTicker := syminfo.tickerid
+    hedgeSelectedTicker := syminfo.tickerid
+    hedgeDataStatus := "WAITING FOR ENTRY"
+
+// LIVE OPTION PRICES - lookup only; zero extra unique requests.
+float hedgeShortLtp = hedgeCaptured ? f_getCachedPrice(hedgeAtmStrike, hedgeIsBuy ? hedgePutStrikes : hedgeCallStrikes, hedgeIsBuy ? hedgePutPrices : hedgeCallPrices) : na
+float hedgeLongLtp = hedgeCaptured ? f_getCachedPrice(hedgeSelectedStrike, hedgeIsBuy ? hedgePutStrikes : hedgeCallStrikes, hedgeIsBuy ? hedgePutPrices : hedgeCallPrices) : na
+
+// SPREAD P&L
+float hedgeShortPnl = not na(hedgeShortEntry) and not na(hedgeShortLtp) ? hedgeShortEntry - hedgeShortLtp : na
+
+float hedgeLongPnl = not na(hedgeSelectedEntry) and not na(hedgeLongLtp) ? hedgeLongLtp - hedgeSelectedEntry : na
+
+float hedgeTotalPnl = not na(hedgeShortPnl) and not na(hedgeLongPnl) ? hedgeShortPnl + hedgeLongPnl : na
+
+color hedgePnlColor = not na(hedgeTotalPnl) and hedgeTotalPnl >= 0 ? color.rgb(22, 163, 74) : color.rgb(220, 70, 70)
+
+// SEPARATE HEDGE TABLE
+var table hedgeTable = table.new(position.bottom_right, 2, 7, border_width=1, border_color=color.rgb(55, 65, 81), frame_width=1, frame_color=color.rgb(75, 85, 99))
+
+var float sellSignalSL = na
+var label lblSwingHigh = na
+var label lblSwingLow = na
+
+// =====================================================
+// MASTER BUY ENTRY
+// =====================================================
+
+if buyCond
+    entryPrice = buyBuffer(buyCondDirect ? buyBreakoutCandleHigh : buyRetraceHigh)
+    rawBuySL = swingLow
+    longSL := rawBuySL > refLow ? refLow : rawBuySL
+    longRisk := entryPrice - longSL
+    trailSL := longSL
+    targetPrice = entryPrice + (rrInput * longRisk)
+    tradeEntryPrice := entryPrice
+
+    strategy.entry("BUY", strategy.long, comment="BUY", alert_message=longEntryMsg)
+
+    // DYNAMIC BUY HEDGE: BULL PUT SPREAD
+    if showHedgeDashboard and hedgeIsNifty and (na(hedgeSignalBar) or hedgeSignalBar != bar_index)
+        int signalAtm = int(math.round(close / hedgeStrikeStep) * hedgeStrikeStep)
+        [shortSymbol, hedgeSymbol, shortPremium, selectedStrike, selectedPremium] = f_getNiftyHedge(true, signalAtm, hedgeExpiry)
+        hedgeCaptured := true
+        hedgeIsBuy := true
+        hedgeSignalBar := bar_index
+        hedgeEntryTime := na
+        hedgeAtmStrike := signalAtm
+        hedgeSelectedStrike := selectedStrike
+        hedgeShortEntry := shortPremium
+        hedgeSelectedEntry := selectedPremium
+        hedgeLockedExpiry := hedgeExpiry
+        hedgeShortTicker := shortSymbol
+        hedgeSelectedTicker := hedgeSymbol == "" ? syminfo.tickerid : hedgeSymbol
+        hedgeDataStatus := na(shortPremium) ? "SHORT ATM OUTSIDE SCAN OR MISSING" : na(selectedStrike) or na(selectedPremium) ? "HEDGE OUTSIDE SCAN OR MISSING" : "ACTIVE"
+
+    pendingLong := true
+    pendingShort := false
+    sellBreakoutDone := false
+    sellRetraceDone := false
+    sellRetraceLow := na
+    sellBreakoutCandleLow := na
+    sellBreakoutBar := na
+    buyBreakoutDone := false
+    buyRetraceDone := false
+    buyRetraceHigh := na
+    buyBreakoutCandleHigh := na
+
+    if not enableTrailSL
+        strategy.exit("BUY EXIT", "BUY", limit=targetPrice, comment_profit="TP", alert_message=longExitMsg)
+
+    t1Hit := false
+    t2Hit := false
+    t3Hit := false
+    t4Hit := false
+    t5Hit := false
+
+// =====================================================
+// MASTER SELL ENTRY
+// =====================================================
+
+if sellCond
+    entryPrice = sellBuffer(sellCondDirect ? sellBreakoutCandleLow : sellRetraceLow)
+    rawSellSL = swingHigh
+    sellSignalSL := swingHigh
+    shortSL := sellSignalSL < refHigh ? refHigh : sellSignalSL
+    shortRisk := shortSL - entryPrice
+    trailSL := shortSL
+    targetPrice = entryPrice - (rrInput * shortRisk)
+    tradeEntryPrice := entryPrice
+
+    strategy.entry("SELL", strategy.short, comment="SELL", alert_message=shortEntryMsg)
+
+    // DYNAMIC SELL HEDGE: BEAR CALL SPREAD
+    if showHedgeDashboard and hedgeIsNifty and (na(hedgeSignalBar) or hedgeSignalBar != bar_index)
+        int signalAtm = int(math.round(close / hedgeStrikeStep) * hedgeStrikeStep)
+        [shortSymbol, hedgeSymbol, shortPremium, selectedStrike, selectedPremium] = f_getNiftyHedge(false, signalAtm, hedgeExpiry)
+        hedgeCaptured := true
+        hedgeIsBuy := false
+        hedgeSignalBar := bar_index
+        hedgeEntryTime := na
+        hedgeAtmStrike := signalAtm
+        hedgeSelectedStrike := selectedStrike
+        hedgeShortEntry := shortPremium
+        hedgeSelectedEntry := selectedPremium
+        hedgeLockedExpiry := hedgeExpiry
+        hedgeShortTicker := shortSymbol
+        hedgeSelectedTicker := hedgeSymbol == "" ? syminfo.tickerid : hedgeSymbol
+        hedgeDataStatus := na(shortPremium) ? "SHORT ATM OUTSIDE SCAN OR MISSING" : na(selectedStrike) or na(selectedPremium) ? "HEDGE OUTSIDE SCAN OR MISSING" : "ACTIVE"
+
+    pendingShort := true
+    pendingLong := false
+
+    buyBreakoutDone := false
+    buyRetraceDone := false
+    buyRetraceHigh := na
+    buyBreakoutCandleHigh := na
+    buyBreakoutBar := na
+
+    sellBreakoutDone := false
+    sellRetraceDone := false
+    sellRetraceLow := na
+    sellBreakoutCandleLow := na
+
+    if not enableTrailSL
+        strategy.exit("SELL EXIT", "SELL", limit=targetPrice, comment_profit="TP", alert_message=shortExitMsg)
+
+    t1Hit := false
+    t2Hit := false
+    t3Hit := false
+    t4Hit := false
+    t5Hit := false
+
+// TRAILING SL LOGIC
+if strategy.position_size > 0
+    ep_ = tradeEntryPrice
+    t1 := ep_ + (1 * longRisk)
+    t2 := ep_ + (2 * longRisk)
+    t3 := ep_ + (3 * longRisk)
+    t4 := ep_ + (4 * longRisk)
+    t5 := ep_ + (5 * longRisk)
+    t1Hit := t1Hit or high >= t1
+    t2Hit := t2Hit or high >= t2
+    t3Hit := t3Hit or high >= t3
+    t4Hit := t4Hit or high >= t4
+    t5Hit := t5Hit or high >= t5
+    if enableTrailSL
+        if t1Hit
+            trailSL := math.max(trailSL, ep_)
+        if t2Hit
+            trailSL := math.max(trailSL, t1)
+        if t3Hit
+            trailSL := math.max(trailSL, t2)
+        if t4Hit
+            trailSL := math.max(trailSL, t3)
+        if t5Hit
+            trailSL := math.max(trailSL, t4)
+
+if strategy.position_size < 0
+    ep_ = tradeEntryPrice
+    t1 := ep_ - (1 * shortRisk)
+    t2 := ep_ - (2 * shortRisk)
+    t3 := ep_ - (3 * shortRisk)
+    t4 := ep_ - (4 * shortRisk)
+    t5 := ep_ - (5 * shortRisk)
+    t1Hit := t1Hit or low <= t1
+    t2Hit := t2Hit or low <= t2
+    t3Hit := t3Hit or low <= t3
+    t4Hit := t4Hit or low <= t4
+    t5Hit := t5Hit or low <= t5
+    if enableTrailSL
+        if t1Hit
+            trailSL := math.min(trailSL, ep_)
+        if t2Hit
+            trailSL := math.min(trailSL, t1)
+        if t3Hit
+            trailSL := math.min(trailSL, t2)
+        if t4Hit
+            trailSL := math.min(trailSL, t3)
+        if t5Hit
+            trailSL := math.min(trailSL, t4)
+
+// SL EXIT
+if barstate.isconfirmed
+    longSL_active = enableTrailSL ? trailSL : longSL
+    shortSL_active = enableTrailSL ? trailSL : shortSL
+
+    longIsTrail = enableTrailSL and trailSL != longSL
+    shortIsTrail = enableTrailSL and trailSL != shortSL
+
+    if strategy.position_size > 0 and close <= longSL_active and not isRefCandle
+        if longIsTrail
+            cycleTradeLocked := true
+        strategy.close("BUY", comment=longIsTrail ? "Trail SL" : "SL", alert_message=longExitMsg)
+
+    if strategy.position_size < 0 and close >= shortSL_active and not isRefCandle
+        if shortIsTrail
+            cycleTradeLocked := true
+        strategy.close("SELL", comment=shortIsTrail ? "Trail SL" : "SL", alert_message=shortExitMsg)
+
+// UNIVERSAL TIME EXIT
+if isExitCandle
+    strategy.close_all(comment="Universal Time Exit", alert_message=strategy.position_size > 0 ? longExitMsg : shortExitMsg)
+    strategy.cancel("BUY")
+    strategy.cancel("SELL")
+    allowTrading := false
+    refHigh := na
+    refLow := na
+    rangeCaptured := false
+    buyDone := false
+    sellDone := false
+    buySignalMarked := false
+    sellSignalMarked := false
+    buyBreakoutBar := na
+    sellBreakoutBar := na
+    longSL := na
+    shortSL := na
+    longRisk := na
+    shortRisk := na
+    trailSL := na
+    t1Hit := false
+    t2Hit := false
+    t3Hit := false
+    t4Hit := false
+    t5Hit := false
+    f_clearLines()
+    f_clearTLines()
+    f_clearMock()
+    if not na(refHighLine)
+        line.delete(refHighLine)
+    if not na(refLowLine)
+        line.delete(refLowLine)
+    refHighLine := na
+    refLowLine := na
+    buyBreakoutCandleHigh := na
+    sellBreakoutCandleLow := na
+
+var bool tradeActive = false
+var bool tradeJustClosed = false
+
+if strategy.position_size != 0
+    tradeActive := true
+    pendingLong := false
+    pendingShort := false
+
+if strategy.position_size == 0 and strategy.position_size[1] != 0
+    tradeActive := false
+
+if strategy.position_size == 0
+    readyForNewTrade := true
+
+if strategy.position_size != 0 and strategy.position_size[1] == 0
+    f_clearMock()
+
+// LONG VISUALS
+if (tradeActive and strategy.position_size > 0) or pendingLong
+    f_clearLines()
+    f_clearTLines()
+    ep_ = tradeEntryPrice
+    tp_ = ep_ + (rrInput * longRisk)
+    t1 := math.round(ep_ + (1 * longRisk))
+    t2 := math.round(ep_ + (2 * longRisk))
+    t3 := math.round(ep_ + (3 * longRisk))
+    t4 := math.round(ep_ + (4 * longRisk))
+    t5 := math.round(ep_ + (5 * longRisk))
+    slToShow = enableTrailSL ? trailSL : longSL
+    entryLine := line.new(bar_index, ep_, bar_index+100, ep_, extend=extend.right, style=line.style_dotted, width=2, color=color.blue)
+    slLine := line.new(bar_index, slToShow, bar_index+100, slToShow, extend=extend.right, style=line.style_dotted, width=2, color=color.red)
+    entryLbl := label.new(bar_index+10, ep_, "Entry: " + str.tostring(math.round(ep_)), style=label.style_label_lower_left, color=color.blue, textcolor=color.white)
+    slLbl := label.new(bar_index+10, slToShow, "SL: " + str.tostring(math.round(slToShow)), style=label.style_label_lower_right, color=color.red, textcolor=color.white)
+
+    if tradeActive
+        t1Hit := t1Hit or high >= t1
+        t2Hit := t2Hit or high >= t2
+        t3Hit := t3Hit or high >= t3
+        t4Hit := t4Hit or high >= t4
+        t5Hit := t5Hit or high >= t5
+
+    if showT1
+        t1Line := line.new(bar_index,t1,bar_index+100,t1,extend=extend.right,style=line.style_dotted,width=2,color=color.green), t1Lbl := label.new(bar_index+10,t1,(t1Hit?"T1 ✓ Booked ":"T1 ")+str.tostring(t1),style=label.style_label_lower_left,color=color.green,textcolor=color.white)
+    if showT2
+        t2Line := line.new(bar_index,t2,bar_index+100,t2,extend=extend.right,style=line.style_dotted,width=2,color=color.green), t2Lbl := label.new(bar_index+10,t2,(t2Hit?"T2 ✓ Booked ":"T2 ")+str.tostring(t2),style=label.style_label_lower_left,color=color.green,textcolor=color.white)
+    if showT3
+        t3Line := line.new(bar_index,t3,bar_index+100,t3,extend=extend.right,style=line.style_dotted,width=2,color=color.green), t3Lbl := label.new(bar_index+10,t3,(t3Hit?"T3 ✓ Booked ":"T3 ")+str.tostring(t3),style=label.style_label_lower_left,color=color.green,textcolor=color.white)
+    if showT4
+        t4Line := line.new(bar_index,t4,bar_index+100,t4,extend=extend.right,style=line.style_dotted,width=2,color=color.green), t4Lbl := label.new(bar_index+10,t4,(t4Hit?"T4 ✓ Booked ":"T4 ")+str.tostring(t4),style=label.style_label_lower_left,color=color.green,textcolor=color.white)
+    if showT5
+        t5Line := line.new(bar_index,t5,bar_index+100,t5,extend=extend.right,style=line.style_dotted,width=2,color=color.green), t5Lbl := label.new(bar_index+10,t5,(t5Hit?"T5 ✓ Booked ":"T5 ")+str.tostring(t5),style=label.style_label_lower_left,color=color.green,textcolor=color.white)
+
+// SHORT VISUALS
+if (tradeActive and strategy.position_size < 0) or pendingShort
+    f_clearLines()
+    f_clearTLines()
+    ep_ = tradeEntryPrice
+    tp_ = ep_ - (rrInput * shortRisk)
+    t1 := math.round(ep_ - (1 * shortRisk))
+    t2 := math.round(ep_ - (2 * shortRisk))
+    t3 := math.round(ep_ - (3 * shortRisk))
+    t4 := math.round(ep_ - (4 * shortRisk))
+    t5 := math.round(ep_ - (5 * shortRisk))
+    slToShow = enableTrailSL ? trailSL : shortSL
+    entryLine := line.new(bar_index, ep_, bar_index+100, ep_, extend=extend.right, style=line.style_dotted, width=2, color=color.blue)
+    slLine := line.new(bar_index, slToShow, bar_index+100, slToShow, extend=extend.right, style=line.style_dotted, width=2, color=color.red)
+    entryLbl := label.new(bar_index+10, ep_, "Entry: " + str.tostring(math.round(ep_)), style=label.style_label_lower_left, color=color.blue, textcolor=color.white)
+    slLbl := label.new(bar_index+10, slToShow, "SL: " + str.tostring(math.round(slToShow)), style=label.style_label_lower_right, color=color.red, textcolor=color.white)
+
+    if tradeActive
+        t1Hit := t1Hit or low <= t1
+        t2Hit := t2Hit or low <= t2
+        t3Hit := t3Hit or low <= t3
+        t4Hit := t4Hit or low <= t4
+        t5Hit := t5Hit or low <= t5
+
+    if showT1
+        t1Line := line.new(bar_index,t1,bar_index+100,t1,extend=extend.right,style=line.style_dotted,width=2,color=color.green), t1Lbl := label.new(bar_index+10,t1,(t1Hit?"T1 ✓ Booked ":"T1 ")+str.tostring(t1),style=label.style_label_lower_left,color=color.green,textcolor=color.white)
+    if showT2
+        t2Line := line.new(bar_index,t2,bar_index+100,t2,extend=extend.right,style=line.style_dotted,width=2,color=color.green), t2Lbl := label.new(bar_index+10,t2,(t2Hit?"T2 ✓ Booked ":"T2 ")+str.tostring(t2),style=label.style_label_lower_left,color=color.green,textcolor=color.white)
+    if showT3
+        t3Line := line.new(bar_index,t3,bar_index+100,t3,extend=extend.right,style=line.style_dotted,width=2,color=color.green), t3Lbl := label.new(bar_index+10,t3,(t3Hit?"T3 ✓ Booked ":"T3 ")+str.tostring(t3),style=label.style_label_lower_left,color=color.green,textcolor=color.white)
+    if showT4
+        t4Line := line.new(bar_index,t4,bar_index+100,t4,extend=extend.right,style=line.style_dotted,width=2,color=color.green), t4Lbl := label.new(bar_index+10,t4,(t4Hit?"T4 ✓ Booked ":"T4 ")+str.tostring(t4),style=label.style_label_lower_left,color=color.green,textcolor=color.white)
+    if showT5
+        t5Line := line.new(bar_index,t5,bar_index+100,t5,extend=extend.right,style=line.style_dotted,width=2,color=color.green), t5Lbl := label.new(bar_index+10,t5,(t5Hit?"T5 ✓ Booked ":"T5 ")+str.tostring(t5),style=label.style_label_lower_left,color=color.green,textcolor=color.white)
+
+if strategy.position_size == 0 and not pendingLong and not pendingShort
+    f_clearLines()
+    f_clearTLines()
+
+if isRefCandle
+    if not na(refHighLine)
+        line.delete(refHighLine)
+    if not na(refLowLine)
+        line.delete(refLowLine)
+    refHighLine := line.new(bar_index, high, bar_index+200, high, extend=extend.right, color=color.orange, width=1)
+    refLowLine := line.new(bar_index, low, bar_index+200, low, extend=extend.right, color=color.orange, width=1)
+
+// SIGNAL MARKERS
+buySignalCandle = buyBreakoutDone and not buyBreakoutDone[1] and rangeCaptured and allowTrading and not buyDone and readyForNewTrade and strategy.position_size == 0 and barstate.isconfirmed and not buySignalMarked and not isExitCandle and not isCycleRef and (not showOperator or divStatus == "Buy on Dip")
+
+sellSignalCandle = sellBreakoutDone and not sellBreakoutDone[1] and rangeCaptured and allowTrading and not sellDone and readyForNewTrade and strategy.position_size == 0 and barstate.isconfirmed and not sellSignalMarked and not isExitCandle and not isCycleRef and (not showOperator or divStatus == "Sell on Rise")
+
+if buySignalCandle
+    buySignalMarked := true
+
+if sellSignalCandle
+    sellSignalMarked := true
+
+float labelAtr = ta.atr(14)
+float labelGap = 0.65  // Increase to move labels farther from candles
+
+
+barcolor(isRefCandle ? color.new(color.orange, 0) : na)
+
+
+ // ───── CUSTOM STRATEGY EXIT MARKERS ─────
+bool customTradeClosed = strategy.closedtrades > nz(strategy.closedtrades[1], 0)
+string customExitReason = customTradeClosed ? strategy.closedtrades.exit_comment(strategy.closedtrades - 1) : ""
+bool customSLExit = customTradeClosed and (customExitReason == "SL" or customExitReason == "Trail SL")
+bool customTPExit = customTradeClosed and customExitReason == "TP"
+bool customTimeExit = customTradeClosed and customExitReason == "Universal Time Exit"
+bool customCycleExit = customTradeClosed and customExitReason == "Cycle Reset"
+
+
+
+// MOCK BUY VISUALS
+if buySignalCandle
+    f_clearMock()
+    mE = buyBuffer(buyBreakoutCandleHigh)
+    mS = swingLow > refLow ? refLow : swingLow
+    mR = mE - mS
+    mT = mE + mockRR * mR
+    mockEntryLine := line.new(bar_index, mE, bar_index+40, mE, extend=extend.right, style=line.style_dotted, width=2, color=color.blue)
+    mockSLLine := line.new(bar_index, mS, bar_index+40, mS, extend=extend.right, style=line.style_dotted, width=2, color=color.red)
+    mockTgtLine := line.new(bar_index, mT, bar_index+40, mT, extend=extend.right, style=line.style_dotted, width=2, color=color.green)
+    mockEntryLbl := label.new(bar_index+5, mE, str.tostring(math.round(mE)), style=label.style_label_lower_left, color=color.blue, textcolor=color.white)
+    mockSLLbl := label.new(bar_index+5, mS, str.tostring(math.round(mS)), style=label.style_label_lower_left, color=color.red, textcolor=color.white)
+    mockTgtLbl := label.new(bar_index+5, mT, str.tostring(math.round(mT)), style=label.style_label_lower_left, color=color.green, textcolor=color.white)
+
+// MOCK SELL VISUALS
+if sellSignalCandle
+    f_clearMock()
+    mE = sellBuffer(sellBreakoutCandleLow)
+    mS = swingHigh < refHigh ? refHigh : swingHigh
+    mR = mS - mE
+    mT = mE - mockRR * mR
+    mockEntryLine := line.new(bar_index, mE, bar_index+40, mE, extend=extend.right, style=line.style_dotted, width=2, color=color.blue)
+    mockSLLine := line.new(bar_index, mS, bar_index+40, mS, extend=extend.right, style=line.style_dotted, width=2, color=color.red)
+    mockTgtLine := line.new(bar_index, mT, bar_index+40, mT, extend=extend.right, style=line.style_dotted, width=2, color=color.green)
+    mockEntryLbl := label.new(bar_index+5, mE, str.tostring(math.round(mE)), style=label.style_label_lower_left, color=color.blue, textcolor=color.white)
+    mockSLLbl := label.new(bar_index+5, mS, str.tostring(math.round(mS)), style=label.style_label_lower_left, color=color.red, textcolor=color.white)
+    mockTgtLbl := label.new(bar_index+5, mT, str.tostring(math.round(mT)), style=label.style_label_lower_left, color=color.green, textcolor=color.white)
+
+// 42-CANDLE LOGIC
+isMarketOpen = hour == 9 and minute == 15
+isNewMonth = ta.change(month) != 0 or ta.change(year) != 0
+
+var bool windowFound = false
+var int monthStart = na
+var float dayHigh = na
+var int dayHighBar = na
+var float dayLow = na
+var int dayLowBar = na
+var int day915Bar = na
+var int hlWinStart = na
+var bool hlChecked = false
+var int lhWinStart = na
+var bool lhChecked = false
+
+if isNewMonth
+    windowFound := false
+    monthStart := na
+    dayHigh := na
+    dayHighBar := na
+    dayLow := na
+    dayLowBar := na
+    day915Bar := na
+    hlWinStart := na
+    hlChecked := false
+    lhWinStart := na
+    lhChecked := false
+
+if isMarketOpen and not windowFound
+    monthStart := na(monthStart) ? bar_index : monthStart
+    day915Bar := bar_index
+    dayHigh := high
+    dayHighBar := bar_index
+    dayLow := low
+    dayLowBar := bar_index
+    hlWinStart := bar_index
+    hlChecked := false
+    lhWinStart := bar_index
+    lhChecked := false
+
+if not windowFound and not na(day915Bar) and bar_index > day915Bar
+    if high > dayHigh
+        dayHigh := high
+        dayHighBar := bar_index
+        hlWinStart := bar_index
+        hlChecked := false
+    if low < dayLow
+        dayLow := low
+        dayLowBar := bar_index
+        lhWinStart := bar_index
+        lhChecked := false
+
+drawWindow(winStart, winEnd, wHigh, wLow, hBar, lBar, isHL) =>
+   
+    array.set(vlineAnchor, 0, winEnd)
+
+if not windowFound and not hlChecked and not na(hlWinStart) and bar_index == hlWinStart + cycleLen
+    hlChecked := true
+    if low <= dayLow
+        dayLow := low
+        dayLowBar := bar_index
+        windowFound := true
+        drawWindow(hlWinStart, bar_index, dayHigh, dayLow, dayHighBar, bar_index, true)
+
+if not windowFound and not lhChecked and not na(lhWinStart) and bar_index == lhWinStart + cycleLen
+    lhChecked := true
+    if high >= dayHigh
+        dayHigh := high
+        dayHighBar := bar_index
+        windowFound := true
+        drawWindow(lhWinStart, bar_index, dayHigh, dayLow, bar_index, dayLowBar, false)
+
+// MASTER TABLE
+var table mainTable = table.new(position.top_right, 2, 24, bgcolor=color.new(color.black, 100), border_color=color.gray, border_width=1, frame_color=color.gray, frame_width=1)
+
+fmt(_v) => na(_v) ? "--" : str.tostring(math.round(_v))
+
+var int sessionStartBar = na
+var bool cycleTradeTaken = false
+barsFromStart = na(sessionStartBar) ? na : bar_index - sessionStartBar
+
+if isMarketOpen
+    sessionStartBar := bar_index
+
+if isCycleRef and not isExitCandle
+    cycleTradeLocked := false
+    if strategy.position_size != 0
+        strategy.close_all(comment="Cycle Reset", alert_message=strategy.position_size > 0 ? longExitMsg : shortExitMsg)
+        readyForNewTrade := true
+
+    strategy.cancel("BUY")
+    strategy.cancel("SELL")
+
+    f_clearLines()
+    f_clearTLines()
+    f_clearMock()
+
+    longSL := na
+    shortSL := na
+    longRisk := na
+    shortRisk := na
+    trailSL := na
+
+    refHigh := high
+    refLow := low
+    rangeCaptured := true
+    allowTrading := true
+    buyDone := false
+    sellDone := false
+    buySignalMarked := false
+    sellSignalMarked := false
+    buyBreakoutDone := false
+    buyRetraceDone := false
+    buyRetraceHigh := na
+    sellBreakoutDone := false
+    sellRetraceDone := false
+    sellRetraceLow := na
+    buyBreakoutBar := na
+    sellBreakoutBar := na
+    buyBreakoutCandleHigh := na
+    sellBreakoutCandleLow := na
+
+// RSI DIVERGENCE
+rsiLen = 14
+rsiVal = ta.rsi(close, rsiLen)
+lookbackRight = 5
+lookbackLeft = 5
+rangeUpper = 60
+rangeLower = 5
+
+_inRange(bool cond) =>
+    bars = ta.barssince(cond)
+    rangeLower <= bars and bars <= rangeUpper
+
+plFound = not na(ta.pivotlow(rsiVal, lookbackLeft, lookbackRight))
+phFound = not na(ta.pivothigh(rsiVal, lookbackLeft, lookbackRight))
+rsiLBR = rsiVal[lookbackRight]
+rsiHL = rsiLBR > ta.valuewhen(plFound, rsiLBR, 1) and _inRange(plFound[1])
+priceLL = low[lookbackRight] < ta.valuewhen(plFound, low[lookbackRight], 1)
+bullCond = priceLL and rsiHL and plFound
+rsiLH = rsiLBR < ta.valuewhen(phFound, rsiLBR, 1) and _inRange(phFound[1])
+priceHH = high[lookbackRight] > ta.valuewhen(phFound, high[lookbackRight], 1)
+bearCond = priceHH and rsiLH and phFound
+
+baseRow = showOperator ? 1 : 0
+
+if bullCond
+    divStatus := "Buy on Dip"
+
+if bearCond
+    divStatus := "Sell on Rise"
+
+var int lastCycleTime = na
+
+cycleIndex = int(math.floor(barsFromStart / 42))
+cycleStartBar = sessionStartBar + (cycleIndex * 42)
+
+if isCycleRef and not na(sessionStartBar)
+    lastCycleTime := time[bar_index - cycleStartBar]
+
+table.clear(mainTable, 0, 0, 1, 23)
+
+isMarketClosed = hour > 15 or (hour == 15 and minute > 30)
+
+cHour = na(lastCycleTime) or isMarketClosed ? na : hour(lastCycleTime)
+cMin = na(lastCycleTime) or isMarketClosed ? na : minute(lastCycleTime)
+
+barsFromLastAnchorCycle = (na(anchor) or anchor > bar_index) ? na : (bar_index - anchor) % cycleLen
+
+var int refCandleTime = na
+
+if isRefCandle
+    refCandleTime := time
+
+timeTxt = operateSession ? (na(refCandleTime) or isMarketClosed ? "--" : str.tostring(hour(refCandleTime), "00") + ":" + str.tostring(minute(refCandleTime), "00")) : ((na(barsFromLastAnchorCycle) or isMarketClosed) ? "--" : str.tostring(hour(time[barsFromLastAnchorCycle]), "00") + ":" + str.tostring(minute(time[barsFromLastAnchorCycle]), "00"))
+
+inTrade = strategy.position_size != 0
+entryVal = inTrade ? tradeEntryPrice : na
+slVal = inTrade ? (strategy.position_size > 0 ? longSL : shortSL) : na
+
+buyRRDisplay = strategy.position_size > 0 ? math.floor((close - tradeEntryPrice) / longRisk) : na
+sellRRDisplay = strategy.position_size < 0 ? math.floor((tradeEntryPrice - close) / shortRisk) : na
+
+tgtVal = enableTrailSL ? na : strategy.position_size > 0 ? tradeEntryPrice + (2 * longRisk) : strategy.position_size < 0 ? tradeEntryPrice - (2 * shortRisk) : na
+
+todayDom = dayofmonth
+todayMon = month
+row = showOperator ? 3 : 2
+
+var int lastTime2 = na
+
+rowColors = array.from(color.new(#e07b39, 0), color.new(#c0392b, 0), color.new(#1a6b3a, 0), color.new(#1a4a8a, 0), color.new(#6a1a8a, 0))
+
+if showTable and barstate.islast
+    table.cell(mainTable, 0, 0, "Strategy", text_color=color.white, bgcolor=color.new(#1a1a2e, 0), text_size=size.normal, text_halign=text.align_center)
+    table.cell(mainTable, 1, 0, "TIME MACHINE", text_color=color.white, bgcolor=color.new(#1a1a2e, 0), text_size=size.normal, text_halign=text.align_center)
+
+    if showOperator
+        table.cell(mainTable, 0, 1, "Operator", bgcolor=color.new(#16213e, 0), text_color=color.white, text_halign=text.align_center, text_size=size.small)
+        table.cell(mainTable, 1, 1, divStatus, bgcolor=divStatus == "Buy on Dip" ? #1B5E20 : divStatus == "Sell on Rise" ? #B71C1C : #F57F17, text_color=color.white, text_halign=text.align_center, text_size=size.small)
+
+    table.cell(mainTable, 0, 1+baseRow, "Bar", text_color=color.white, bgcolor=color.new(#16213e, 0), text_size=size.small, text_halign=text.align_center)
+    table.cell(mainTable, 1, 1+baseRow, "Time", text_color=color.white, bgcolor=color.new(#16213e, 0), text_size=size.small, text_halign=text.align_center)
+
+    for i = 0 to 100
+        futureBar = anchor + i * cycleLen
+        showRow = operateSession ? (i == 1) : true
+        barsAhead = futureBar - bar_index
+        futureTimeMs = time + barsAhead * timeframe.multiplier * 60 * 1000
+        fHour = hour(futureTimeMs)
+        fMin = minute(futureTimeMs)
+        fDom = dayofmonth(futureTimeMs)
+        fMon = month(futureTimeMs)
+        isToday = fDom == todayDom and fMon == todayMon
+        inHours = (fHour == 9 and fMin >= 15) or (fHour > 9 and fHour < 15) or (fHour == 15 and fMin <= 30)
+        isPast = futureBar <= bar_index
+
+        if isToday and inHours and row < 20 and showRow
+            mo = fMon == 1 ? "Jan" : fMon == 2 ? "Feb" : fMon == 3 ? "Mar" : fMon == 4 ? "Apr" : fMon == 5 ? "May" : fMon == 6 ? "Jun" : fMon == 7 ? "Jul" : fMon == 8 ? "Aug" : fMon == 9 ? "Sep" : fMon == 10 ? "Oct" : fMon == 11 ? "Nov" : "Dec"
+            dataRow = row - 2
+            bgCol = isPast ? color.new(color.gray, 10) : array.get(rowColors, dataRow % 5)
+            txtCol = isPast ? color.new(color.white, 10) : color.white
+            table.cell(mainTable, 0, row, str.tostring(dataRow+1), text_color=txtCol, bgcolor=bgCol, text_size=size.small, text_halign=text.align_center)
+            table.cell(mainTable, 1, row, str.tostring(fDom, "00") + " " + mo + " " + str.tostring(fHour, "00") + ":" + str.tostring(fMin, "00"), text_color=txtCol, bgcolor=bgCol, text_size=size.small, text_halign=text.align_center)
+            lastTime2 := futureTimeMs
+            row += 1
+    
+    table.cell(mainTable, 0, 4+baseRow, "Time candel", bgcolor=color.rgb(60,80,100), text_color=color.white, text_size=size.tiny)
+    table.cell(mainTable, 1, 4+baseRow, timeTxt, bgcolor=color.rgb(60,80,100), text_color=color.white, text_size=size.small)
+    table.cell(mainTable, 0, 5+baseRow, "High", bgcolor=color.rgb(240,186,105), text_color=color.white, text_size=size.tiny)
+    table.cell(mainTable, 1, 5+baseRow, isMarketClosed ? "--" : fmt(refHigh), bgcolor=color.rgb(240,186,105), text_color=color.white, text_size=size.small)
+    table.cell(mainTable, 0, 6+baseRow, "Low", bgcolor=color.rgb(240,186,105), text_color=color.white, text_size=size.tiny)
+    table.cell(mainTable, 1, 6+baseRow, isMarketClosed ? "--" : fmt(refLow), bgcolor=color.rgb(240,186,105), text_color=color.white, text_size=size.small)
+    table.cell(mainTable, 0, 7+baseRow, "ENTRY", bgcolor=color.rgb(12,89,167), text_color=color.white, text_size=size.tiny)
+    table.cell(mainTable, 1, 7+baseRow, fmt(entryVal), bgcolor=color.rgb(12,89,167), text_color=color.white, text_size=size.small)
+    table.cell(mainTable, 0, 8+baseRow, "SL", bgcolor=color.rgb(192,28,28), text_color=color.white, text_size=size.tiny)
+    table.cell(mainTable, 1, 8+baseRow, fmt(slVal), bgcolor=color.rgb(192,28,28), text_color=color.white, text_size=size.small)
+    table.cell(mainTable, 0, 9+baseRow, "TARGET (1:2)", bgcolor=color.rgb(192,28,28), text_color=color.white, text_size=size.tiny)
+    table.cell(mainTable, 1, 9+baseRow, enableTrailSL ? "OPEN" : fmt(tgtVal), bgcolor=color.rgb(192,28,28), text_color=color.white, text_size=size.small)
+
+
+// SYMBOL RESTRICTION
+allowedSymbol =
+     str.contains(syminfo.ticker, "NIFTY") or
+     str.contains(syminfo.ticker, "BANKNIFTY") or
+     str.contains(syminfo.ticker, "CNXFINANCE") or
+     str.contains(syminfo.ticker, "MIDCPNIFTY") or
+     str.contains(syminfo.ticker, "SENSEX")
+
+if not allowedSymbol
+    runtime.error("Not supported for this script")

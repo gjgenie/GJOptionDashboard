@@ -1,0 +1,25 @@
+# GJ Index Time Machine: research prototype
+
+NIFTY 5-minute candles are aggregated from the community [NIFTY50 historical data](https://github.com/technovusin/nifty50-historical-data) 1-minute dataset. Copyright 2026 Technovus Solutions; MIT license; see LICENSE-NIFTY-DATA.txt. Source provenance and market data accuracy are not independently verified. Five-minute candles require all five source minutes; timestamps are candle starts in IST.
+
+Strategy is an experimental Python translation of the supplied Pine Script; TradingView parity is not established. Default inputs: NIFTY 33-bar cycle, 12-bar swing, entry buffer 0.01%, trailing enabled and 14:55 IST close. No fees, slippage or position sizing. Pine's displayed trigger level is distinct from the market order fill; this prototype uses the signal candle close as the index fill under process_orders_on_close. It does not model TradingView broker-emulator intrabar order sequencing or hedge dashboard.
+
+BUY buys ATM CE; SELL buys ATM PE. Entry locks strike, expiry and option type. Exit looks up that exact contract at the exit time. When the saved ATM-only file lacks the strike, a provider-authorized Opstra chain can be queried for that exact timestamp and strike. Missing source data stays missing. Premiums are LTP snapshots, not executable bid/ask fills. A comparison of November data found 6,261/6,942 Opstra spot snapshots exactly match the previous one-minute candle's close; timestamp alignment is inferred rather than certified. Entry and exit option values are requested at the 5-minute candle close time. Real-time/broker synchronization is not established.
+
+## Rebuild the local report
+
+From the project root, run `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python run_time_machine.py`. The generated page is `reports/time_machine.html` and its downloadable table is `reports/time_machine_trades.csv`. Previously retrieved exact-contract exit quotes are stored in `data/time_machine_option_quotes.csv` so rebuilding the report does not require repeat requests. Use `--fetch-contracts` only when authorized and additional exact-contract quotes are needed; it uses the configured local Opstra session, makes sequential requests and stops on authentication or persistent rate-limit errors.
+
+The report separates the cycle reference time candle, breakout candle, entry candle and entry fill time. Entry and exit spot differences are Opstra snapshot spot minus the public index candle close; nonzero differences show feed or timestamp disagreement and require investigation.
+
+## Interactive page
+
+Start `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python time_machine_server.py` from the project root, then open `http://127.0.0.1:8765/`. Change trailing stop, fixed risk/reward, or entry buffer and select **Run backtest**. Turning off trailing enables the fixed target; with trailing enabled, the Pine script does not place the fixed target order. A selected checkbox permits additional authorized Opstra requests for missing original-contract prices; uncheck it to use only saved quotes. Results are research estimates, not TradingView-verified.
+
+October index candles are included as strategy warm-up because the Pine script can retain an earlier monthly cycle anchor. Options coverage remains November. TradingView labels bars by their start, while this report requests option snapshots at the five-minute bar close. The date range is inclusive and filters by entry date after the full available history has been run, preserving earlier cycle state. It defaults to the latest seven calendar days in the index dataset. The supplied V4 and V3 scripts use identical core cycle, signal and execution logic; V4 changes hedge inputs and visual elements. The chart comparison aligns for 4 and 25 November after excluding a repeated flat 15:15 and 15:20 source-candle pattern (and its 15:25 candle) on ordinary November weekdays from strategy input. This is an inference from chart evidence, not an independently verified market session; raw source data and special weekend sessions are unchanged. Full TradingView reconciliation is still needed.
+
+Fixed-target fills use a five-minute OHLC limit-fill approximation. The exact minute of an intrabar target is not known from a five-minute candle, so its option exit price is the option snapshot at that candle's closing minute; such rows are marked `TP*`. Stops and cycle/time exits are evaluated at the bar close. Do not treat these approximations as verified execution prices.
+
+The interactive grid supports column sorting and pagination. Cumulative P&L remains in chronological entry order even when rows are sorted; CSV download includes all rows in the direction filter, not just the visible page.
+
+Successful newly retrieved option chains are stored in `data/time_machine_chains/`, keyed by symbol, requested timestamp and expiry, and reused for entry or exit and other strikes in that same chain. Previously saved exact exit prices in `data/time_machine_option_quotes.csv` are also reused. Failed or invalid requests are not cached and can be retried. Older quote-only cache entries do not contain the original full chain.

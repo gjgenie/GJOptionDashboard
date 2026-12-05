@@ -1,0 +1,73 @@
+"""Backtest service shared by the local page and tests."""
+import math
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+from pathlib import Path
+import yaml
+from time_machine.strategy import load_5m, run, tradingview_comparison_bars
+from time_machine.prices import load_atm, enrich
+from opstra_client import Client, StopCollection
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def calculate(settings, client_factory=None):
+    if not isinstance(settings, dict): raise ValueError('Settings must be an object')
+    trail=settings.get('trail', True)
+    fetch=settings.get('fetch_missing', True)
+    if not isinstance(trail,bool) or not isinstance(fetch,bool): raise ValueError('Switches must be true or false')
+    try:
+        rr=float(settings.get('risk_reward',6.0));buffer_pct=float(settings.get('buffer_pct',0.01))
+    except (TypeError,ValueError): raise ValueError('Risk/reward and entry buffer must be numbers')
+    if not math.isfinite(rr) or not 0 < rr <= 100: raise ValueError('Risk/reward must be greater than 0 and at most 100')
+    if not math.isfinite(buffer_pct) or not 0 <= buffer_pct <= 1: raise ValueError('Entry buffer must be between 0 and 1 percent')
+    bars=tradingview_comparison_bars(load_5m(ROOT/'data/index_source/NIFTY50_1min_2026-10.csv') + load_5m(ROOT/'data/index_source/NIFTY50_1min_2026-11.csv'))
+    if not bars: raise ValueError('No index candles available')
+    latest=bars[-1].start.date()
+    try:
+        start=date.fromisoformat(settings.get('start_date') or str(latest-timedelta(days=6)))
+        end=date.fromisoformat(settings.get('end_date') or str(latest))
+    except (TypeError, ValueError): raise ValueError('Dates must use YYYY-MM-DD')
+    if start>end: raise ValueError('Start date must be on or before end date')
+    trades, refs=run(bars, buffer_pct=buffer_pct, risk_reward=rr, trail=trail)
+    # Run the full history first: the cycle anchor and position state need prior bars.
+    trades=[trade for trade in trades if start <= trade['entry_time'].date() <= end]
+    atm=load_atm(ROOT/'data/NIFTY_ATM_2026-11.csv')
+    args=(trades, atm, ROOT/'calendar_november_2026.csv')
+    opts={'cache_path': ROOT/'data/time_machine_option_quotes.csv'}
+    client=None; warning=''
+    if fetch:
+        with open(ROOT/'config.yaml') as f: config=yaml.safe_load(f)
+        config['provider']['authorized_access_verified']=True
+        config['provider']['collection_enabled']=True
+        config['api']['request_interval_seconds']=1
+        try:
+            client=(client_factory or Client)(config)
+        except (OSError,ValueError) as exc:
+            warning=f'Opstra session unavailable: {exc}. Showing available saved quotes.'
+    try:
+        rows, count=enrich(*args,client=client,**opts)
+    except StopCollection as exc:
+        # Retain successfully cached prices; never invent the unavailable ones.
+        warning=f'Could not fetch all option quotes: {exc}. Showing available saved quotes.'
+        rows,count=enrich(*args,client=None,**opts)
+    for row in rows:
+        for label in ('entry','exit'):
+            dt=datetime.fromisoformat(row[label+'_time']).replace(tzinfo=ZoneInfo('Asia/Kolkata'))
+            snap=atm.get(int(dt.timestamp()))
+            if label=='entry':
+                raw_lot=snap.get('meta.lotsize','') if snap else row.get('entry_lot_size','')
+                try:
+                    lot=Decimal(str(raw_lot))
+                    row['lot_size']=int(lot) if lot.is_finite() and lot>0 and lot==int(lot) else None
+                except (ValueError, ArithmeticError):
+                    row['lot_size']=None
+            index_close=row['index_entry'] if label=='entry' else row['exit_bar_close']
+            row[label+'_spot_difference']=str(Decimal(snap['meta.spotPrice'])-Decimal(str(index_close))) if snap and snap.get('meta.spotPrice') not in ('',None,'-') else ''
+    completed=sum(r['status']=='Complete' for r in rows)
+    return {'settings':{'trail':trail,'risk_reward':rr,'buffer_pct':buffer_pct,'start_date':str(start),'end_date':str(end)},
+            'candles':len(bars),'reference_candles':len(refs),'trades':rows,
+            'complete_option_prices':completed,'incomplete_option_prices':len(rows)-completed,
+            'additional_opstra_requests':count,'warning':warning,
+            'target_timing_proxies':sum(r['exit_reason']=='TP' for r in rows)}

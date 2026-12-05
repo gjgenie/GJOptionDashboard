@@ -1,0 +1,27 @@
+project: {name: GJ Historical Options Data, phase: 1}
+provider:
+  name: OPSTRA
+  base_url: https://opstra.definedge.com
+  endpoint: '/api/optionsimulator/optionchain/{timestamp}&{symbol}&{expiry}'
+  authorized_access_verified: false
+  collection_enabled: false
+  playwright_storage_state: .auth/opstra.json
+market:
+  symbol: NIFTY
+  timezone: Asia/Kolkata
+  open_time: '09:15'
+  close_time: '15:30'
+  include_closing_snapshot: false
+  calendar_file: calendar.csv
+options: {strike_mode: ATM}
+historical: {start_date: '2026-11-01', end_date: '2026-11-30', interval_minutes: 1}
+expiry: {mode: NEAREST, manual_expiry: null, allow_expiry_day: true, contracts_file: expiries.csv}
+api:
+  timeout_seconds: 30
+  request_interval_seconds: 3
+  max_retries: 3
+  benchmark_requests: 20
+  max_requests_per_run: 100
+  one_minute_verified: false
+storage: {output_directory: data}
+recovery: {checkpoint_file: checkpoints/atm_collection_status.json}
