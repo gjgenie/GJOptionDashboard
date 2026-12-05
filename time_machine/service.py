@@ -19,7 +19,9 @@ def calculate(settings, client_factory=None):
     operator=settings.get('operator', False)
     fetch=settings.get('fetch_missing', True)
     source=settings.get('source','python')
+    position=settings.get('option_position','buy')
     if source not in ('python','tradingview'): raise ValueError('Unknown trade source')
+    if position not in ('buy','sell'): raise ValueError('Unknown option position')
     if not isinstance(trail,bool) or not isinstance(fetch,bool) or not isinstance(operator,bool): raise ValueError('Switches must be true or false')
     try:
         rr=float(settings.get('risk_reward',6.0));buffer_pct=float(settings.get('buffer_pct',0.01))
@@ -43,7 +45,7 @@ def calculate(settings, client_factory=None):
     atm=load_atm(ROOT/'data/NIFTY_ATM_2026-11.csv')
     atm.update(load_atm(ROOT/'data/NIFTY_ATM_2026-12.csv'))
     args=(trades, atm, ROOT/'calendar_backtest.csv')
-    opts={'cache_path': ROOT/'data/time_machine_option_quotes.csv'}
+    opts={'cache_path': ROOT/'data/time_machine_option_quotes.csv','position':position}
     client=None; warning=''
     if fetch:
         with open(ROOT/'config.yaml') as f: config=yaml.safe_load(f)
@@ -74,7 +76,7 @@ def calculate(settings, client_factory=None):
             index_close=row['index_entry'] if label=='entry' else row['exit_bar_close']
             row[label+'_spot_difference']=str(Decimal(snap['meta.spotPrice'])-Decimal(str(index_close))) if snap and snap.get('meta.spotPrice') not in ('',None,'-') else ''
     completed=sum(r['status']=='Complete' for r in rows)
-    return {'settings':{'source':source,'trail':trail,'operator':operator,'risk_reward':rr,'buffer_pct':buffer_pct,'start_date':str(start),'end_date':str(end)},
+    return {'settings':{'source':source,'option_position':position,'trail':trail,'operator':operator,'risk_reward':rr,'buffer_pct':buffer_pct,'start_date':str(start),'end_date':str(end)},
             'candles':len(bars),'reference_candles':len(refs),'trades':rows,
             'complete_option_prices':completed,'incomplete_option_prices':len(rows)-completed,
             'additional_opstra_requests':count,'warning':warning,

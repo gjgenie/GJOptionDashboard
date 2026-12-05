@@ -54,12 +54,13 @@ def save_cache(path, cache):
         if os.path.exists(tmp):os.unlink(tmp)
 
 
-def enrich(trades, atm_rows, calendar, client=None, cache_path=None):
+def enrich(trades, atm_rows, calendar, client=None, cache_path=None, position='buy'):
     """Match at bar-close times. Optional client gets entire historical chains.
 
     Entry locks strike, expiry and option type. Missing exact contract is never
     replaced by the current ATM strike. Source timestamps are not supplied.
     """
+    if position not in ('buy','sell'): raise ValueError('Unknown option position')
     memory={}; results=[]; request_count=0
     cache=read_cache(cache_path) if cache_path else {}
     def get_chain(dt, exp):
@@ -92,9 +93,10 @@ def enrich(trades, atm_rows, calendar, client=None, cache_path=None):
         return payload
     for n, t in enumerate(trades,1):
         entry=t['entry_time'].replace(tzinfo=TZ);exit_=t['exit_time'].replace(tzinfo=TZ)
-        exp=expiry_for(entry.date(),calendar); opt='CE' if t['direction']=='BUY' else 'PE'
+        exp=expiry_for(entry.date(),calendar)
+        opt=('CE' if t['direction']=='BUY' else 'PE') if position=='buy' else ('PE' if t['direction']=='BUY' else 'CE')
         out={k:(v.isoformat(sep=' ') if isinstance(v,datetime) else v) for k,v in t.items() if k!='t_hits'}
-        out.update(number=n,expiry=exp,option_type=opt,entry_strike='',option_entry='',option_exit='',option_points='',status='')
+        out.update(number=n,expiry=exp,option_type=opt,option_position=position,entry_strike='',option_entry='',option_exit='',option_points='',status='')
         if not exp:
             out['status']='No verified expiry for entry date';results.append(out);continue
         stamp=int(entry.timestamp()); row=atm_rows.get(stamp)
@@ -133,6 +135,6 @@ def enrich(trades, atm_rows, calendar, client=None, cache_path=None):
                         break
         if p2 is None:out['status']='Original contract exit price unavailable'
         else:
-            out['option_exit']=str(p2);out['option_points']=str(p2-p1);out['status']='Complete'
+            out['option_exit']=str(p2);out['option_points']=str(p2-p1 if position=='buy' else p1-p2);out['status']='Complete'
         results.append(out)
     return results,request_count

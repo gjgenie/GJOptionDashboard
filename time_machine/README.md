@@ -6,6 +6,8 @@ Strategy is an experimental Python translation of the supplied Pine Script; Trad
 
 BUY buys ATM CE; SELL buys ATM PE. Entry locks strike, expiry and option type. Exit looks up that exact contract at the exit time. When the saved ATM-only file lacks the strike, a provider-authorized Opstra chain can be queried for that exact timestamp and strike. Missing source data stays missing. Premiums are LTP snapshots, not executable bid/ask fills. A comparison of November data found 6,261/6,942 Opstra spot snapshots exactly match the previous one-minute candle's close; timestamp alignment is inferred rather than certified. Entry and exit option values are requested at the 5-minute candle close time. Real-time/broker synchronization is not established.
 
+The Option Selling selection instead sells ATM PE for an index BUY and sells ATM CE for an index SELL. It locks the same entry contract through exit, and points are entry premium minus exit premium. Gross results use one lot and exclude costs; margins and actual execution are not modeled.
+
 ## Rebuild the local report
 
 From the project root, run `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python run_time_machine.py`. The generated page is `reports/time_machine.html` and its downloadable table is `reports/time_machine_trades.csv`. Previously retrieved exact-contract exit quotes are stored in `data/time_machine_option_quotes.csv` so rebuilding the report does not require repeat requests. Use `--fetch-contracts` only when authorized and additional exact-contract quotes are needed; it uses the configured local Opstra session, makes sequential requests and stops on authentication or persistent rate-limit errors.

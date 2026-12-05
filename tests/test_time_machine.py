@@ -22,6 +22,19 @@ def test_locks_strike_and_fetches_original_contract(tmp_path):
     assert count==1 and result[0]['option_exit']=='150' and result[0]['option_points']=='50'
 
 
+def test_option_selling_uses_opposite_type_and_locks_contract(tmp_path):
+    cal=tmp_path/'calendar.csv';cal.write_text('date,status,expiry\n2026-11-20,OPEN,2026-11-23\n')
+    entry=datetime(2026,11,20,10);exit_=datetime(2026,11,20,10,5)
+    ts=lambda x:int(x.replace(tzinfo=ZoneInfo('Asia/Kolkata')).timestamp())
+    atm={ts(entry):{'expiry':'2026-11-23','strike.Strikes':'25000','strike.CallLTP':'120','strike.PutLTP':'100'},ts(exit_):{'expiry':'2026-11-23','strike.Strikes':'25050','strike.CallLTP':'999','strike.PutLTP':'999'}}
+    class Client:
+        def fetch(self,*args):return {'optionchaindata':[{'Strikes':25000,'CallLTP':150,'PutLTP':70},{'Strikes':25050,'CallLTP':999,'PutLTP':999}]}
+    trades=[{'direction':'BUY','entry_time':entry,'exit_time':exit_},{'direction':'SELL','entry_time':entry,'exit_time':exit_}]
+    rows,calls=enrich(trades,atm,cal,Client(),position='sell')
+    assert calls==1
+    assert [(r['option_type'],r['entry_strike'],r['option_exit'],r['option_points']) for r in rows]==[('PE','25000','70','30'),('CE','25000','150','-30')]
+
+
 def test_aggregate_and_reject_incomplete_candles(tmp_path):
     import pytest
     path=tmp_path/'source.csv'
