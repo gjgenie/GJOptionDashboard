@@ -53,6 +53,7 @@ def main():
 <div class="filter-group"><p class="filter-heading">Trade setup</p><label class="field" for="optionPosition">Option<select id="optionPosition"><option value="buy">Buying</option><option value="sell">Selling</option></select></label>
 <div class="date-row"><label class="field" for="startDate">From<input id="startDate" type="date" required></label><label class="field" for="endDate">To<input id="endDate" type="date" required></label></div>
 </div><div class="filter-group"><p class="filter-heading">Strategy</p><div class="switch-list">
+<label class="check"><input id="savedTrail" type="checkbox" disabled aria-describedby="savedTrailHint"><strong>Enable TSL</strong></label><span class="hint" id="savedTrailHint">Saved setting · read-only</span>
 <label class="check"><input id="operator" type="checkbox"><strong>Enable Operator Mode</strong></label>
 </div></div><div class="filter-group"><p class="filter-heading">Saved parameters</p><div class="value-grid">
 <label class="field" for="savedReward">Risk : reward<input id="savedReward" type="text" readonly value="—"></label>
@@ -67,7 +68,7 @@ def main():
 async function run(){const btn=$('run');btn.disabled=true;status('Loading saved report…');try{
  if(!report){const response=await fetch('site-data/report.json');if(!response.ok)throw new Error('Saved report unavailable.');report=await response.json();const s=report.variants.off.settings;$('startDate').value=s.start_date;$('endDate').value=s.end_date;}
  const start=$('startDate').value,end=$('endDate').value;if(!start||!end||start>end)throw new Error('Choose a valid date range.');
- const key=($('operator').checked?'on':'off')+($('optionPosition').value==='sell'?'_sell':'');const selected=report.variants[key];if(!selected)throw new Error('No saved report is available for these settings.');const s=selected.settings;$('savedReward').value=s.risk_reward;$('savedBuffer').value=s.buffer_pct;current=selected.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end);currentSettings={...selected.settings,start_date:start,end_date:end};page=1;$('download').disabled=false;draw();status(`Showing saved results. ${selected.incomplete_option_prices} trade(s) in this full report have incomplete prices.`);
+ const key=($('operator').checked?'on':'off')+($('optionPosition').value==='sell'?'_sell':'');const selected=report.variants[key];if(!selected)throw new Error('No saved report is available for these settings.');const s=selected.settings;$('savedTrail').checked=s.trail;$('savedReward').value=s.risk_reward;$('savedBuffer').value=s.buffer_pct;current=selected.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end);currentSettings={...selected.settings,start_date:start,end_date:end};page=1;$('download').disabled=false;draw();status(`Showing saved results. ${selected.incomplete_option_prices} trade(s) in this full report have incomplete prices.`);
  }catch(e){status(e.message||'Unable to load saved report.',true)}finally{btn.disabled=false}}
 '''+template[b:]
     template=replace_once(template,"run($('fetch').checked)","run()")
