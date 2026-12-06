@@ -14,6 +14,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(body)
     def do_GET(self):
+        if self.path == '/static/gj-logo.png':
+            self.send(200,(ROOT/'static/gj-logo.png').read_bytes(),'image/png');return
         if self.path not in ('/', '/index.html'):
             self.send(404,b'Not found','text/plain');return
         self.send(200,(ROOT/'time_machine/index.html').read_bytes(),'text/html; charset=utf-8')

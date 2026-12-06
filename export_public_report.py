@@ -49,30 +49,32 @@ def main():
     start=template.index('<div class="layout"><aside')
     end=template.index('<section class="panel"><div class="toolbar">',start)
     template=template[:start]+'''<div class="layout"><aside class="panel settings"><h2>Report filters</h2><form id="settings">
-<label class="field" for="tradeSource">Trade source<select id="tradeSource"><option value="python">Python backtest</option><option value="tradingview">TradingView import · 1–4 Dec</option></select><span class="hint">TradingView mode uses uploaded trade fills; Python mode calculates its own trades.</span></label>
-<label class="field" for="optionPosition">Option position<select id="optionPosition"><option value="buy">Option Buying</option><option value="sell">Option Selling</option></select><span class="hint">Buying: BUY → CE, SELL → PE. Selling: BUY → PE, SELL → CE.</span></label>
-<label class="field" for="startDate">From date<input id="startDate" type="date" required></label>
-<label class="field" for="endDate">To date<input id="endDate" type="date" required></label>
-<label class="check"><input id="operator" type="checkbox"><span><strong>Enable Operator Mode</strong><span class="hint">Switches between saved backtests. The strategy translation is not TradingView-verified.</span></span></label>
-<label class="field" for="savedReward">Fixed risk : reward<input id="savedReward" type="text" readonly value="—"><span class="hint" id="savedRewardHint">Saved setting; not editable in this report.</span></label>
-<label class="field" for="savedBuffer">Entry buffer (%)<input id="savedBuffer" type="text" readonly value="—"><span class="hint">Saved setting; not editable in this report.</span></label>
-<p class="hint" id="reportSettings"></p><button class="button" id="run" type="submit">Apply dates</button>
-<p class="status" id="status" role="status" aria-live="polite"></p><p class="hint">This report displays saved results. Strategy settings and prices are updated when a new report is exported.</p>
+<input id="tradeSource" type="hidden" value="python">
+<div class="filter-group"><p class="filter-heading">Trade setup</p><label class="field" for="optionPosition">Option<select id="optionPosition"><option value="buy">Buying</option><option value="sell">Selling</option></select></label>
+<div class="date-row"><label class="field" for="startDate">From<input id="startDate" type="date" required></label><label class="field" for="endDate">To<input id="endDate" type="date" required></label></div>
+</div><div class="filter-group"><p class="filter-heading">Strategy</p><div class="switch-list">
+<label class="check"><input id="operator" type="checkbox"><strong>Enable Operator Mode</strong></label>
+</div></div><div class="filter-group"><p class="filter-heading">Saved parameters</p><div class="value-grid">
+<label class="field" for="savedReward">Risk : reward<input id="savedReward" type="text" readonly value="—"></label>
+<label class="field" for="savedBuffer">Entry buffer (%)<input id="savedBuffer" type="text" readonly value="—"></label>
+</div></div>
+<button class="button" id="run" type="submit">Apply dates</button>
+<p class="status" id="status" role="status" aria-live="polite"></p>
 </form></aside>'''+template[end:]
     a=template.index('async function run(fetchMissing)')
     b=template.index("$('settings').addEventListener",a)
     template=template[:a]+'''let report=null;
 async function run(){const btn=$('run');btn.disabled=true;status('Loading saved report…');try{
- if(!report){const response=await fetch('site-data/report.json');if(!response.ok)throw new Error('Saved report unavailable.');report=await response.json();const s=report.variants.off.settings;$('startDate').value=s.start_date;$('endDate').value=s.end_date;$('reportSettings').textContent=`Saved settings: ${s.trail?'trailing stop':'fixed target'} · risk/reward ${s.risk_reward} · entry buffer ${s.buffer_pct}%`;}
+ if(!report){const response=await fetch('site-data/report.json');if(!response.ok)throw new Error('Saved report unavailable.');report=await response.json();const s=report.variants.off.settings;$('startDate').value=s.start_date;$('endDate').value=s.end_date;}
  const start=$('startDate').value,end=$('endDate').value;if(!start||!end||start>end)throw new Error('Choose a valid date range.');
- const imported=$('tradeSource').value==='tradingview';const key=(imported?'tradingview':$('operator').checked?'on':'off')+($('optionPosition').value==='sell'?'_sell':'');const selected=report.variants[key];if(!selected)throw new Error('No TradingView import is available in this report.');const s=selected.settings;$('savedReward').value=imported?'Not provided':s.risk_reward;$('savedBuffer').value=imported?'Not provided':s.buffer_pct;$('savedRewardHint').textContent=imported?'Not included in the TradingView CSV.':s.trail?'Saved setting; fixed target is inactive while trailing stop is on.':'Saved setting; fixed target is active.';$('reportSettings').textContent=imported?'TradingView export: strategy settings are not included in the CSV.':`Saved settings: ${s.trail?'trailing stop':'fixed target'}.`;current=selected.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end);currentSettings={...selected.settings,start_date:start,end_date:end};page=1;$('download').disabled=false;draw();status(`Showing saved results. ${selected.incomplete_option_prices} trade(s) in this full report have incomplete prices.`);
+ const key=($('operator').checked?'on':'off')+($('optionPosition').value==='sell'?'_sell':'');const selected=report.variants[key];if(!selected)throw new Error('No saved report is available for these settings.');const s=selected.settings;$('savedReward').value=s.risk_reward;$('savedBuffer').value=s.buffer_pct;current=selected.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end);currentSettings={...selected.settings,start_date:start,end_date:end};page=1;$('download').disabled=false;draw();status(`Showing saved results. ${selected.incomplete_option_prices} trade(s) in this full report have incomplete prices.`);
  }catch(e){status(e.message||'Unable to load saved report.',true)}finally{btn.disabled=false}}
 '''+template[b:]
     template=replace_once(template,"run($('fetch').checked)","run()")
-    template=replace_once(template,"$('direction').addEventListener('change',", "$('optionPosition').addEventListener('change',run);$('tradeSource').addEventListener('change',()=>{$('operator').disabled=$('tradeSource').value==='tradingview';run()});$('direction').addEventListener('change',")
+    template=replace_once(template,"$('direction').addEventListener('change',", "$('optionPosition').addEventListener('change',run);$('direction').addEventListener('change',")
     template=replace_once(template,"$('direction').addEventListener('change',", "$('operator').addEventListener('change',run);$('direction').addEventListener('change',")
     template=replace_once(template,'run(false);','run();')
-    template=replace_once(template,'</style>', 'input[readonly]{font:inherit;border-radius:7px;border:1px solid #c8d8e5;padding:9px 10px;background:#f5f8fb;color:#21394e}</style>')
+    template=replace_once(template,'</style>', '.settings input[readonly]{background:#f4f8f8;color:#526b77}</style>')
     (ROOT/'index.html').write_text(template)
     for mode, result in variants.items():
         print(f'Operator {mode}: {len(result["trades"])} trades, {result["incomplete_option_prices"]} incomplete.')
