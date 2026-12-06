@@ -28,12 +28,16 @@ def calculate(settings, client_factory=None):
     except (TypeError,ValueError): raise ValueError('Risk/reward and entry buffer must be numbers')
     if not math.isfinite(rr) or not 0 < rr <= 100: raise ValueError('Risk/reward must be greater than 0 and at most 100')
     if not math.isfinite(buffer_pct) or not 0 <= buffer_pct <= 1: raise ValueError('Entry buffer must be between 0 and 1 percent')
-    bars=tradingview_comparison_bars(load_5m(ROOT/'data/index_source/NIFTY50_1min_2026-10.csv') + load_5m(ROOT/'data/index_source/NIFTY50_1min_2026-11.csv') + load_5m(ROOT/'data/index_source/NIFTY50_1min_2026-12.csv'))
+    bars=[]
+    for month in ('08','09','10','11','12'):
+        path=ROOT/f'data/index_source/NIFTY50_1min_2026-{month}.csv'
+        if path.exists(): bars.extend(load_5m(path))
+    bars=tradingview_comparison_bars(bars)
     if not bars: raise ValueError('No index candles available')
     latest=bars[-1].start.date()
     try:
-        start=date.fromisoformat(settings.get('start_date') or str(latest-timedelta(days=6)))
-        end=date.fromisoformat(settings.get('end_date') or str(latest))
+        start=date.fromisoformat(settings.get('start_date') or '2026-09-01')
+        end=date.fromisoformat(settings.get('end_date') or str(max(latest,datetime.now(ZoneInfo('Asia/Kolkata')).date())))
     except (TypeError, ValueError): raise ValueError('Dates must use YYYY-MM-DD')
     if start>end: raise ValueError('Start date must be on or before end date')
     if source=='tradingview':
@@ -42,8 +46,10 @@ def calculate(settings, client_factory=None):
         trades, refs=run(bars, buffer_pct=buffer_pct, risk_reward=rr, trail=trail, operator=operator)
     # Run the full history first: the cycle anchor and position state need prior bars.
     trades=[trade for trade in trades if start <= trade['entry_time'].date() <= end]
-    atm=load_atm(ROOT/'data/NIFTY_ATM_2026-11.csv')
-    atm.update(load_atm(ROOT/'data/NIFTY_ATM_2026-12.csv'))
+    atm={}
+    for month in ('09','10','11','12'):
+        path=ROOT/f'data/NIFTY_ATM_2026-{month}.csv'
+        if path.exists(): atm.update(load_atm(path))
     args=(trades, atm, ROOT/'calendar_backtest.csv')
     opts={'cache_path': ROOT/'data/time_machine_option_quotes.csv','position':position}
     client=None; warning=''

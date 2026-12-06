@@ -114,9 +114,15 @@ def test_date_range_filters_after_strategy_calculation():
     assert [(r['entry_time'],r['reference_candle']) for r in selected['trades']]==[(r['entry_time'],r['reference_candle']) for r in expected]
     default=calculate({'fetch_missing':False})
     from datetime import date
-    assert (date.fromisoformat(default['settings']['end_date'])-date.fromisoformat(default['settings']['start_date'])).days==6
+    assert default['settings']['start_date']=='2026-09-01'
+    assert date.fromisoformat(default['settings']['end_date']) >= date(2026,12,4)
     with pytest.raises(ValueError,match='Start date'):
         calculate({'fetch_missing':False,'start_date':'2026-11-05','end_date':'2026-11-04'})
+
+def test_september_chart_entry_candles_use_adjusted_cycle():
+    from time_machine.service import calculate
+    result=calculate({'fetch_missing':False,'start_date':'2026-09-01','end_date':'2026-09-01'})
+    assert [(row['direction'],row['entry_candle'][11:16]) for row in result['trades']]==[('BUY','10:30'),('SELL','13:10')]
 
 
 def test_november_four_chart_comparison():
@@ -172,3 +178,45 @@ def test_tradingview_import_pairs_fills_and_uses_candle_close(tmp_path):
     assert trade['exit_candle']==datetime(2026,12,1,12,40) and trade['exit_time']==datetime(2026,12,1,12,45)
     path.write_text('Trade number,Type,Date and time,Signal,Price\n1,Entry long,2026-12-01 12:15,BUY,25979.35\n')
     with pytest.raises(ValueError,match='Incomplete'):load_tradingview(path)
+
+
+def test_history_collector_resumes_and_never_replaces_saved_rows(tmp_path, monkeypatch):
+    from datetime import date, timedelta
+    from zoneinfo import ZoneInfo
+    import collect_history
+    config={'storage':{'output_directory':str(tmp_path)},'market':{'symbol':'NIFTY'},'options':{'strike_mode':'ATM'}}
+    start=datetime(2026,9,1,9,15,tzinfo=ZoneInfo('Asia/Kolkata'));expiry=date(2026,9,1)
+    items=[(start+timedelta(minutes=i),expiry) for i in range(4)]
+    calls=[]
+    def fake_fetch(config,item,cancel_event):
+        dt,exp=item;calls.append(dt)
+        if dt.minute==17:return None
+        return {'symbol':'NIFTY','date':str(dt.date()),'time':str(dt.time()),'requested_timestamp':str(int(dt.timestamp())),'expiry':str(exp),'strike.Strikes':'25000','is_atm':'True','snapshot_row_count':'1'}
+    monkeypatch.setattr(collect_history,'fetch_snapshot',fake_fetch)
+    monkeypatch.chdir(tmp_path)
+    first=collect_history.collect(config,items,workers=2)
+    assert first['saved']==3 and first['missing']==1 and len(calls)==4
+    calls.clear();second=collect_history.collect(config,items,workers=1)
+    assert second['saved']==0 and second['missing']==1 and len(calls)==1 and calls[0].minute==17
+    rows=collect_history.read(collect_history.path_for(config,start,'NIFTY'))
+    assert len(rows)==3 and len({r['requested_timestamp'] for r in rows})==3
+
+
+def test_rate_limit_retry_after_survives_stopped_run(tmp_path, monkeypatch):
+    import threading
+    import pytest
+    from datetime import date
+    from zoneinfo import ZoneInfo
+    import opstra_client
+    monkeypatch.chdir(tmp_path)
+    config={'provider':{'authorized_access_verified':True,'collection_enabled':True,'base_url':'https://example.test','endpoint':'/{timestamp}&{symbol}&{expiry}'},'api':{'max_retries':0,'request_interval_seconds':1,'timeout_seconds':1}}
+    class Response:
+        status_code=429;content=b'';headers={'Retry-After':'120'}
+    client=opstra_client.Client(config)
+    monkeypatch.setattr(client.session,'get',lambda *a,**k:Response())
+    with pytest.raises(opstra_client.StopCollection,match='Persistent HTTP 429'):
+        client.fetch(datetime(2026,9,1,10,tzinfo=ZoneInfo('Asia/Kolkata')),'NIFTY',date(2026,9,1))
+    assert opstra_client.rate_limit_remaining()>100
+    cancel=threading.Event();cancel.set()
+    with pytest.raises(opstra_client.StopCollection,match='cancelled'):
+        opstra_client.Client(config,cancel_event=cancel).fetch(datetime(2026,9,1,10,tzinfo=ZoneInfo('Asia/Kolkata')),'NIFTY',date(2026,9,1))

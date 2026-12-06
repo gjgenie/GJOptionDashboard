@@ -37,7 +37,7 @@ def load_5m(path):
 
 
 def tradingview_comparison_bars(bars):
-    """Exclude suspect late bars in the November and December comparison datasets.
+    """Exclude suspect late bars from the 2026 comparison dataset.
 
     On ordinary weekdays the source frequently repeats one price across both
     15:15 and 15:20, followed by a possibly adjusted close at 15:25. Excluding
@@ -47,7 +47,7 @@ def tradingview_comparison_bars(bars):
     """
     daily=defaultdict(dict)
     for bar in bars:
-        if bar.start.year==2026 and bar.start.month in (11,12) and bar.start.weekday()<5 and bar.start.hour==15:
+        if bar.start.year==2026 and bar.start.weekday()<5 and bar.start.hour==15:
             daily[bar.start.date()][bar.start.minute]=bar
     adjusted=set()
     for day, group in daily.items():
