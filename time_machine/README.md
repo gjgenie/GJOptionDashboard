@@ -37,3 +37,8 @@ Successful newly retrieved option chains are stored in `data/time_machine_chains
 ## Read-only GitHub Pages export
 
 Run `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python export_public_report.py` to build root `index.html`, `site-data/report.json`, and `site-data/trades.csv` from saved results, without making Opstra requests. Optional arguments include `--start-date`, `--end-date`, `--risk-reward`, `--buffer-pct`, and `--fixed-target`. The export saves separate operator-on and operator-off backtests at the selected trailing, reward and buffer settings; visitors can switch between them but cannot run arbitrary new settings or retrieve prices. Re-run the exporter after updating local data or settings, and commit the three output files to update the site. Confirm redistribution rights before publishing data. Never commit `.auth/` or credentials.
+# Monthly and strategy comparison views
+
+The monthly view groups the current report's trades by entry month and follows the selected date range and direction. The strategy comparison view shows summary cards without individual trades. Locally, **Calculate comparisons** runs predefined index TSL, P&L TSL, fixed-target and buffer scenarios using cached prices only; additional backtests are included in the current browser session. Missing and unverified option prices are shown on the cards. Comparison results are not persisted across page reloads.
+
+The GitHub Pages view compares the combinations included in the published export. It cannot calculate arbitrary configurations; run and export those locally before publishing an updated report.
