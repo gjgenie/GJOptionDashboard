@@ -233,7 +233,7 @@ def test_pnl_trailing_steps_for_buy_and_sell(tmp_path):
         atm={}
         for minute,premium in enumerate(premiums):
             atm[ts(start+timedelta(minutes=minute))]={'expiry':'2026-11-23','strike.Strikes':'25000','meta.lotsize':'50','strike.CallLTP':str(premium),'strike.PutLTP':str(premium)}
-        tracker=PnlTrail(atm,cal,tmp_path/'quotes.csv',position,Decimal(1000),date(2026,11,20),date(2026,11,20))
+        tracker=PnlTrail(atm,cal,tmp_path/'quotes.csv',position,Decimal(1000),Decimal(1000),Decimal(1000),date(2026,11,20),date(2026,11,20))
         pos={'entry_time':start,'direction':'BUY'};bar=Bar(start,1,1,1,1)
         event=tracker(pos,bar,False)
         assert event['exit_time']==start+timedelta(minutes=3)
@@ -248,7 +248,7 @@ def test_pnl_trailing_missing_minute_never_invents_exit(tmp_path):
     cal=tmp_path/'calendar.csv';cal.write_text('date,status,expiry\n2026-11-20,OPEN,2026-11-23\n')
     start=datetime(2026,11,20,10); ts=lambda d:int(d.replace(tzinfo=ZoneInfo('Asia/Kolkata')).timestamp())
     atm={ts(start):{'expiry':'2026-11-23','strike.Strikes':'25000','meta.lotsize':'50','strike.CallLTP':'100'},ts(start+timedelta(minutes=2)):{'expiry':'2026-11-23','strike.Strikes':'25000','strike.CallLTP':'130'}}
-    tracker=PnlTrail(atm,cal,tmp_path/'quotes.csv','buy',Decimal(1000),date(2026,11,20),date(2026,11,20))
+    tracker=PnlTrail(atm,cal,tmp_path/'quotes.csv','buy',Decimal(1000),Decimal(1000),Decimal(1000),date(2026,11,20),date(2026,11,20))
     pos={'entry_time':start,'direction':'BUY'}
     assert tracker(pos,Bar(start,1,1,1,1),False) is None
     assert '10:01' in pos['_pnl_error']
@@ -263,7 +263,7 @@ def test_pnl_trailing_first_level_and_original_contract(tmp_path):
     start=datetime(2026,11,20,10);ts=lambda d:int(d.replace(tzinfo=ZoneInfo('Asia/Kolkata')).timestamp())
     atm={ts(start):{'expiry':'2026-11-23','strike.Strikes':'25000','meta.lotsize':'50','strike.CallLTP':'100'},ts(start+timedelta(minutes=1)):{'expiry':'2026-11-23','strike.Strikes':'25000','strike.CallLTP':'120'},ts(start+timedelta(minutes=2)):{'expiry':'2026-11-23','strike.Strikes':'25050','strike.CallLTP':'999'}}
     cache=tmp_path/'quotes.csv';cache.write_text(f'requested_timestamp,expiry,strike,option_type,price,provenance\n{ts(start+timedelta(minutes=2))},2026-11-23,25000,CE,99,test\n')
-    tracker=PnlTrail(atm,cal,cache,'buy',Decimal(1000),date(2026,11,20),date(2026,11,20))
+    tracker=PnlTrail(atm,cal,cache,'buy',Decimal(1000),Decimal(1000),Decimal(1000),date(2026,11,20),date(2026,11,20))
     event=tracker({'entry_time':start,'direction':'BUY'},Bar(start,1,1,1,1),False)
     assert event['exit_time']==start+timedelta(minutes=2) and event['pnl_locked']=='0'
 
@@ -323,7 +323,7 @@ def test_pnl_repeating_steps_and_custom_size(tmp_path):
     start=datetime(2026,11,20,10); ts=lambda d:int(d.replace(tzinfo=ZoneInfo('Asia/Kolkata')).timestamp())
     for position,step,prices,locked in [('buy',1000,[100,180,159],3000),('sell',1000,[100,20,41],3000),('buy',500,[100,125,109],500)]:
         atm={ts(start+timedelta(minutes=i)):{'expiry':'2026-11-23','strike.Strikes':'25000','meta.lotsize':'50','strike.CallLTP':str(v),'strike.PutLTP':str(v)} for i,v in enumerate(prices)}
-        tracker=PnlTrail(atm,cal,tmp_path/'quotes.csv',position,Decimal(step),date(2026,11,20),date(2026,11,20))
+        tracker=PnlTrail(atm,cal,tmp_path/'quotes.csv',position,Decimal(step),Decimal(step),Decimal(step),date(2026,11,20),date(2026,11,20))
         event=tracker({'entry_time':start,'direction':'BUY'},Bar(start,1,1,1,1),False)
         assert event['exit_time']==start+timedelta(minutes=2)
         assert Decimal(event['pnl_locked'])==locked
@@ -333,5 +333,24 @@ def test_pnl_step_validation():
     import pytest
     from time_machine.service import calculate
     for step in [0,-1,'NaN','inf']:
-        with pytest.raises(ValueError,match='P&L step'):
-            calculate({'pnl_trail':True,'pnl_step':step,'fetch_missing':False})
+        with pytest.raises(ValueError,match='P&L activation'):
+            calculate({'pnl_trail':True,'pnl_profit_step':step,'fetch_missing':False})
+
+
+def test_pnl_activation_and_independent_increments(tmp_path):
+    from datetime import date, timedelta
+    from decimal import Decimal
+    from time_machine.pnl_trail import PnlTrail
+    from time_machine.strategy import Bar
+    cal=tmp_path/'calendar.csv';cal.write_text('date,status,expiry\n2026-11-20,OPEN,2026-11-23\n')
+    start=datetime(2026,11,20,10); ts=lambda d:int(d.replace(tzinfo=ZoneInfo('Asia/Kolkata')).timestamp())
+    for position,prices,profit_step,trail_step,locked in [
+        ('buy',[100,130,109],500,500,500),
+        ('sell',[100,70,91],500,500,500),
+        ('buy',[100,135,105],250,100,300),
+    ]:
+        atm={ts(start+timedelta(minutes=i)):{'expiry':'2026-11-23','strike.Strikes':'25000','meta.lotsize':'50','strike.CallLTP':str(v),'strike.PutLTP':str(v)} for i,v in enumerate(prices)}
+        tracker=PnlTrail(atm,cal,tmp_path/'quotes.csv',position,Decimal(1000),Decimal(profit_step),Decimal(trail_step),date(2026,11,20),date(2026,11,20))
+        event=tracker({'entry_time':start,'direction':'BUY'},Bar(start,1,1,1,1),False)
+        assert event['exit_time']==start+timedelta(minutes=2)
+        assert Decimal(event['pnl_locked'])==locked

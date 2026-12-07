@@ -21,7 +21,9 @@ def main():
     p.add_argument('--end-date',default='2026-12-04')
     p.add_argument('--risk-reward',type=float,default=6.0)
     p.add_argument('--buffer-pct',type=float,default=0.01)
-    p.add_argument('--pnl-step',type=float,default=1000.0)
+    p.add_argument('--pnl-activation',type=float,default=1000.0)
+    p.add_argument('--pnl-profit-step',type=float,default=500.0)
+    p.add_argument('--pnl-trail-step',type=float,default=500.0)
     p.add_argument('--fixed-target',action='store_true')
     args=p.parse_args()
     settings={'start_date':args.start_date,'end_date':args.end_date,'trail':not args.fixed_target,
@@ -31,19 +33,19 @@ def main():
         suffix='' if position=='buy' else '_sell'
         for enabled in (False,True):
             for pnl_enabled in (False,True):
-                result=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':pnl_enabled,'pnl_step':args.pnl_step})
+                result=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':pnl_enabled,'pnl_activation':args.pnl_activation,'pnl_profit_step':args.pnl_profit_step,'pnl_trail_step':args.pnl_trail_step})
                 variants[('on' if enabled else 'off')+suffix+('_pnl' if pnl_enabled else '')]=result
         if (ROOT/'data/tradingview_trades.csv').exists():
             variants['tradingview'+suffix]=calculate({**settings,'source':'tradingview','option_position':position})
             variants['tradingview'+suffix]['warning']=''
     output=ROOT/'site-data'; output.mkdir(exist_ok=True)
     (output/'report.json').write_text(json.dumps({'variants':variants},ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n')
-    keys=['trade_source','operator_mode','option_position','pnl_trail','pnl_step','entry_time','entry_candle','direction','expiry','option_type','entry_strike','option_entry','exit_time','exit_candle','exit_reason','option_exit','option_points','lot_size','reference_candle','signal_candle','index_entry','index_exit','status']
+    keys=['trade_source','operator_mode','option_position','pnl_trail','pnl_activation','pnl_profit_step','pnl_trail_step','entry_time','entry_candle','direction','expiry','option_type','entry_strike','option_entry','exit_time','exit_candle','exit_reason','option_exit','option_points','lot_size','reference_candle','signal_candle','index_entry','index_exit','status']
     with (output/'trades.csv').open('w',newline='',encoding='utf-8') as f:
         writer=csv.DictWriter(f,fieldnames=keys,extrasaction='ignore',lineterminator='\n');writer.writeheader()
         for mode, report in variants.items():
             imported=mode.startswith('tradingview')
-            writer.writerows({'trade_source':'tradingview' if imported else 'python','operator_mode':'' if imported else mode.split('_')[0],'pnl_trail':report['settings'].get('pnl_trail',False),'pnl_step':report['settings'].get('pnl_step',''),**row} for row in report['trades'])
+            writer.writerows({'trade_source':'tradingview' if imported else 'python','operator_mode':'' if imported else mode.split('_')[0],**{k:report['settings'].get(k,'') for k in ('pnl_trail','pnl_activation','pnl_profit_step','pnl_trail_step')},**row} for row in report['trades'])
     template=(ROOT/'time_machine/index.html').read_text()
     template=replace_once(template,'<title>GJ Index Time Machine</title>','<title>GJ Index Time Machine · Saved report</title>')
     template=replace_once(template,'NIFTY option backtest · 5-minute index candles · Through 4 December 2026','Saved NIFTY option backtest · 5-minute index candles · Read-only report')
@@ -60,7 +62,9 @@ def main():
 </div></div><div class="filter-group"><p class="filter-heading">Saved parameters · read-only</p><div class="value-grid">
 <label class="field" for="savedReward">Risk : reward<input id="savedReward" type="text" disabled value="—"></label>
 <label class="field" for="savedBuffer">Entry buffer (%)<input id="savedBuffer" type="text" disabled value="—"></label>
-<label class="field" for="savedPnlStep">P&amp;L step (₹)<input id="savedPnlStep" type="text" disabled value="—"></label>
+<label class="field" for="savedPnlActivation">Activate at (₹)<input id="savedPnlActivation" type="text" disabled value="—"></label>
+<label class="field" for="savedPnlProfitStep">Profit increase (₹)<input id="savedPnlProfitStep" type="text" disabled value="—"></label>
+<label class="field" for="savedPnlTrailStep">Increase TSL by (₹)<input id="savedPnlTrailStep" type="text" disabled value="—"></label>
 </div></div>
 <button class="button" id="run" type="submit">Apply dates</button>
 <p class="status" id="status" role="status" aria-live="polite"></p>
@@ -71,7 +75,7 @@ def main():
 async function run(){const btn=$('run');btn.disabled=true;status('Loading saved report…');try{
  if(!report){const response=await fetch('site-data/report.json');if(!response.ok)throw new Error('Saved report unavailable.');report=await response.json();const s=report.variants.off.settings;$('startDate').value=s.start_date;$('endDate').value=s.end_date;}
  const start=$('startDate').value,end=$('endDate').value;if(!start||!end||start>end)throw new Error('Choose a valid date range.');
- const key=($('operator').checked?'on':'off')+($('optionPosition').value==='sell'?'_sell':'')+($('pnlTrail').checked?'_pnl':'');const selected=report.variants[key];if(!selected)throw new Error('No saved report is available for these settings.');const s=selected.settings;$('savedTrail').checked=s.trail;$('savedReward').value=s.risk_reward;$('savedBuffer').value=s.buffer_pct;$('savedPnlStep').value=s.pnl_step;current=selected.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end);currentSettings={...selected.settings,start_date:start,end_date:end};page=1;$('download').disabled=false;draw();status(`Showing saved results. ${selected.incomplete_option_prices} trade(s) in this full report have incomplete prices.`+(selected.warning?' '+selected.warning:''),!!selected.warning);
+ const key=($('operator').checked?'on':'off')+($('optionPosition').value==='sell'?'_sell':'')+($('pnlTrail').checked?'_pnl':'');const selected=report.variants[key];if(!selected)throw new Error('No saved report is available for these settings.');const s=selected.settings;$('savedTrail').checked=s.trail;$('savedReward').value=s.risk_reward;$('savedBuffer').value=s.buffer_pct;$('savedPnlActivation').value=s.pnl_activation;$('savedPnlProfitStep').value=s.pnl_profit_step;$('savedPnlTrailStep').value=s.pnl_trail_step;current=selected.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end);currentSettings={...selected.settings,start_date:start,end_date:end};page=1;$('download').disabled=false;draw();status(`Showing saved results. ${selected.incomplete_option_prices} trade(s) in this full report have incomplete prices.`+(selected.warning?' '+selected.warning:''),!!selected.warning);
  }catch(e){status(e.message||'Unable to load saved report.',true)}finally{btn.disabled=false}}
 '''+template[b:]
     template=replace_once(template,"run($('fetch').checked)","run()")

@@ -13,9 +13,9 @@ from time_machine.prices import expiry_for, price_for, read_cache, save_cache, v
 TZ=ZoneInfo('Asia/Kolkata')
 
 class PnlTrail:
-    def __init__(self, atm, calendar, cache_path, position, step, start, end, client=None):
+    def __init__(self, atm, calendar, cache_path, position, activation, profit_step, trail_step, start, end, client=None):
         self.atm=atm; self.calendar=calendar; self.cache_path=Path(cache_path); self.position=position
-        self.step=step; self.start=start; self.end=end; self.client=client
+        self.activation=activation; self.profit_step=profit_step; self.trail_step=trail_step; self.start=start; self.end=end; self.client=client
         self.cache=read_cache(self.cache_path); self.chains={}; self.requests=0; self.warning=''
 
     def chain(self, dt, expiry):
@@ -104,8 +104,8 @@ class PnlTrail:
             if value is None:
                 pos['_pnl_error']=f'Missing original-contract snapshot at {moment:%H:%M}';return None
             pnl=(value-state['entry'] if self.position=='buy' else state['entry']-value)*state['lot']
-            if pnl>=self.step:
-                locked=((pnl//self.step)-1)*self.step
+            if pnl>=self.activation:
+                locked=((pnl-self.activation)//self.profit_step)*self.trail_step
                 state['stop']=max(state['stop'],locked) if state['stop'] is not None else locked
             if state['stop'] is not None and pnl<=state['stop']:
                 return {'exit_time':moment,'exit_candle':moment,'exit_reason':'P&L TSL','exit_time_quality':'one-minute option snapshot','index_exit':None,'exit_bar_close':None,'pnl_locked':str(state['stop'])}

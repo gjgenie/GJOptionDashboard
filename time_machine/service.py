@@ -26,9 +26,11 @@ def calculate(settings, client_factory=None):
     if position not in ('buy','sell'): raise ValueError('Unknown option position')
     if not isinstance(trail,bool) or not isinstance(fetch,bool) or not isinstance(operator,bool) or not isinstance(pnl_enabled,bool): raise ValueError('Switches must be true or false')
     try:
-        pnl_step=Decimal(str(settings.get('pnl_step',1000)))
-        if not pnl_step.is_finite() or pnl_step<=0: raise ValueError()
-    except (ArithmeticError,ValueError,TypeError): raise ValueError('P&L step must be a positive number')
+        pnl_activation=Decimal(str(settings.get('pnl_activation',1000)))
+        pnl_profit_step=Decimal(str(settings.get('pnl_profit_step',500)))
+        pnl_trail_step=Decimal(str(settings.get('pnl_trail_step',500)))
+        if not all(x.is_finite() and 0<x<=1000000000 for x in (pnl_activation,pnl_profit_step,pnl_trail_step)): raise ValueError()
+    except (ArithmeticError,ValueError,TypeError): raise ValueError('P&L activation and increments must be positive numbers up to 1,000,000,000')
     if pnl_enabled and source!='python': raise ValueError('P&L TSL requires the Python backtest')
     try:
         rr=float(settings.get('risk_reward',6.0));buffer_pct=float(settings.get('buffer_pct',0.01))
@@ -62,7 +64,7 @@ def calculate(settings, client_factory=None):
             client=(client_factory or Client)(config)
         except (OSError,ValueError) as exc:
             warning=f'Opstra session unavailable: {exc}. Showing available saved quotes.'
-    tracker=PnlTrail(atm,ROOT/'calendar_backtest.csv',opts['cache_path'],position,pnl_step,start,end,client) if pnl_enabled else None
+    tracker=PnlTrail(atm,ROOT/'calendar_backtest.csv',opts['cache_path'],position,pnl_activation,pnl_profit_step,pnl_trail_step,start,end,client) if pnl_enabled else None
     if source=='tradingview':
         trades=load_tradingview(ROOT/'data/tradingview_trades.csv');refs=[]
     else:
@@ -106,7 +108,7 @@ def calculate(settings, client_factory=None):
             index_close=row['index_entry'] if label=='entry' else row['exit_bar_close']
             row[label+'_spot_difference']=str(Decimal(snap['meta.spotPrice'])-Decimal(str(index_close))) if index_close is not None and snap and snap.get('meta.spotPrice') not in ('',None,'-') else ''
     completed=sum(r['status']=='Complete' for r in rows)
-    return {'settings':{'source':source,'option_position':position,'trail':trail,'operator':operator,'risk_reward':rr,'buffer_pct':buffer_pct,'pnl_trail':pnl_enabled,'pnl_step':float(pnl_step),'start_date':str(start),'end_date':str(end)},
+    return {'settings':{'source':source,'option_position':position,'trail':trail,'operator':operator,'risk_reward':rr,'buffer_pct':buffer_pct,'pnl_trail':pnl_enabled,'pnl_activation':float(pnl_activation),'pnl_profit_step':float(pnl_profit_step),'pnl_trail_step':float(pnl_trail_step),'start_date':str(start),'end_date':str(end)},
             'candles':len(bars),'reference_candles':len(refs),'trades':rows,
             'complete_option_prices':completed,'incomplete_option_prices':len(rows)-completed,
             'pnl_tsl_exits':sum(r['exit_reason']=='P&L TSL' and r['status']=='Complete' for r in rows),
