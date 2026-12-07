@@ -95,7 +95,7 @@ def enrich(trades, atm_rows, calendar, client=None, cache_path=None, position='b
         entry=t['entry_time'].replace(tzinfo=TZ);exit_=t['exit_time'].replace(tzinfo=TZ)
         exp=expiry_for(entry.date(),calendar)
         opt=('CE' if t['direction']=='BUY' else 'PE') if position=='buy' else ('PE' if t['direction']=='BUY' else 'CE')
-        out={k:(v.isoformat(sep=' ') if isinstance(v,datetime) else v) for k,v in t.items() if k!='t_hits'}
+        out={k:(v.isoformat(sep=' ') if isinstance(v,datetime) else v) for k,v in t.items() if k!='t_hits' and k!='_pnl'}
         out.update(number=n,expiry=exp,option_type=opt,option_position=position,entry_strike='',option_entry='',option_exit='',option_points='',status='')
         if not exp:
             out['status']='No verified expiry for entry date';results.append(out);continue

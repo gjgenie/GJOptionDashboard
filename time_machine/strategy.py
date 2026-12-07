@@ -96,7 +96,7 @@ def operator_states(bars):
     return result
 
 
-def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False):
+def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False, pnl_exit=None):
     """Return index trades and cycle reference bars. Times are IST naive.
 
     Implements NIFTY's 33-bar cycle, monthly window anchor, breakout/retrace,
@@ -172,12 +172,19 @@ def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False):
         if pos and not new_entry:
             direction=pos['direction']
             sign=1 if direction=='BUY' else -1
-            fill = fixed_target_fill(b, direction, pos['target']) if not trail else None
+            # Scan snapshots strictly before this bar closes; an index exit at
+            # the same close takes precedence. Scan the close below if needed.
+            if pnl_exit:
+                event=pnl_exit(pos,b,False)
+                if event:
+                    close_trade(b,'P&L TSL')
+                    trades[-1].update(event)
+            fill = fixed_target_fill(b, direction, pos['target']) if pos and not trail else None
             if fill is not None:
                 if direction=='BUY': buy_done=True
                 else: sell_done=True
                 close_trade(b,'TP',fill)
-            else:
+            elif pos:
                 if trail:
                     for level in range(1,6):
                         tgt=pos['trigger_level']+sign*level*pos['risk']
@@ -196,6 +203,11 @@ def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False):
         if cycle and not exit_bar:
             locked=False
             if pos:close_trade(b,'Cycle Reset')
+        if pos and not new_entry and pnl_exit:
+            event=pnl_exit(pos,b,True)
+            if event:
+                close_trade(b,'P&L TSL')
+                trades[-1].update(event)
         # The monthly window updates the array after the cycle logic in Pine.
         if at_open and not window:
             day_high=b.high;day_low=b.low;hi_start=lo_start=i;hi_checked=lo_checked=False

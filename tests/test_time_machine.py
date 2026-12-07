@@ -220,3 +220,118 @@ def test_rate_limit_retry_after_survives_stopped_run(tmp_path, monkeypatch):
     cancel=threading.Event();cancel.set()
     with pytest.raises(opstra_client.StopCollection,match='cancelled'):
         opstra_client.Client(config,cancel_event=cancel).fetch(datetime(2026,9,1,10,tzinfo=ZoneInfo('Asia/Kolkata')),'NIFTY',date(2026,9,1))
+
+
+def test_pnl_trailing_steps_for_buy_and_sell(tmp_path):
+    from datetime import date, timedelta
+    from decimal import Decimal
+    from time_machine.pnl_trail import PnlTrail
+    from time_machine.strategy import Bar
+    cal=tmp_path/'calendar.csv';cal.write_text('date,status,expiry\n2026-11-20,OPEN,2026-11-23\n')
+    start=datetime(2026,11,20,10); ts=lambda d:int(d.replace(tzinfo=ZoneInfo('Asia/Kolkata')).timestamp())
+    for position,premiums in [('buy',[100,120,140,110]),('sell',[100,80,60,90])]:
+        atm={}
+        for minute,premium in enumerate(premiums):
+            atm[ts(start+timedelta(minutes=minute))]={'expiry':'2026-11-23','strike.Strikes':'25000','meta.lotsize':'50','strike.CallLTP':str(premium),'strike.PutLTP':str(premium)}
+        tracker=PnlTrail(atm,cal,tmp_path/'quotes.csv',position,Decimal(1000),date(2026,11,20),date(2026,11,20))
+        pos={'entry_time':start,'direction':'BUY'};bar=Bar(start,1,1,1,1)
+        event=tracker(pos,bar,False)
+        assert event['exit_time']==start+timedelta(minutes=3)
+        assert event['exit_reason']=='P&L TSL' and event['pnl_locked']=='1000'
+
+
+def test_pnl_trailing_missing_minute_never_invents_exit(tmp_path):
+    from datetime import date, timedelta
+    from decimal import Decimal
+    from time_machine.pnl_trail import PnlTrail
+    from time_machine.strategy import Bar
+    cal=tmp_path/'calendar.csv';cal.write_text('date,status,expiry\n2026-11-20,OPEN,2026-11-23\n')
+    start=datetime(2026,11,20,10); ts=lambda d:int(d.replace(tzinfo=ZoneInfo('Asia/Kolkata')).timestamp())
+    atm={ts(start):{'expiry':'2026-11-23','strike.Strikes':'25000','meta.lotsize':'50','strike.CallLTP':'100'},ts(start+timedelta(minutes=2)):{'expiry':'2026-11-23','strike.Strikes':'25000','strike.CallLTP':'130'}}
+    tracker=PnlTrail(atm,cal,tmp_path/'quotes.csv','buy',Decimal(1000),date(2026,11,20),date(2026,11,20))
+    pos={'entry_time':start,'direction':'BUY'}
+    assert tracker(pos,Bar(start,1,1,1,1),False) is None
+    assert '10:01' in pos['_pnl_error']
+
+
+def test_pnl_trailing_first_level_and_original_contract(tmp_path):
+    from datetime import date, timedelta
+    from decimal import Decimal
+    from time_machine.pnl_trail import PnlTrail
+    from time_machine.strategy import Bar
+    cal=tmp_path/'calendar.csv';cal.write_text('date,status,expiry\n2026-11-20,OPEN,2026-11-23\n')
+    start=datetime(2026,11,20,10);ts=lambda d:int(d.replace(tzinfo=ZoneInfo('Asia/Kolkata')).timestamp())
+    atm={ts(start):{'expiry':'2026-11-23','strike.Strikes':'25000','meta.lotsize':'50','strike.CallLTP':'100'},ts(start+timedelta(minutes=1)):{'expiry':'2026-11-23','strike.Strikes':'25000','strike.CallLTP':'120'},ts(start+timedelta(minutes=2)):{'expiry':'2026-11-23','strike.Strikes':'25050','strike.CallLTP':'999'}}
+    cache=tmp_path/'quotes.csv';cache.write_text(f'requested_timestamp,expiry,strike,option_type,price,provenance\n{ts(start+timedelta(minutes=2))},2026-11-23,25000,CE,99,test\n')
+    tracker=PnlTrail(atm,cal,cache,'buy',Decimal(1000),date(2026,11,20),date(2026,11,20))
+    event=tracker({'entry_time':start,'direction':'BUY'},Bar(start,1,1,1,1),False)
+    assert event['exit_time']==start+timedelta(minutes=2) and event['pnl_locked']=='0'
+
+
+def test_pnl_tsl_exit_changes_strategy_trade_during_backtest():
+    from datetime import timedelta
+    from time_machine.strategy import run, tradingview_comparison_bars
+    bars=tradingview_comparison_bars(load_5m('data/index_source/NIFTY50_1min_2026-10.csv')+load_5m('data/index_source/NIFTY50_1min_2026-11.csv'))
+    def stop_first(pos, bar, at_close):
+        if not at_close and pos['entry_time'].date().isoformat()=='2026-11-04':
+            return {'exit_time':bar.start+timedelta(minutes=1),'exit_candle':bar.start+timedelta(minutes=1),'exit_reason':'P&L TSL'}
+    trades,_=run(bars,pnl_exit=stop_first)
+    first=next(t for t in trades if t['entry_time'].date().isoformat()=='2026-11-04')
+    assert first['exit_reason']=='P&L TSL'
+    assert first['exit_time']==first['entry_time']+timedelta(minutes=1)
+
+
+def test_pnl_and_index_exit_first_event_and_same_close_precedence():
+    from datetime import timedelta
+    from time_machine.strategy import run, tradingview_comparison_bars
+    bars=tradingview_comparison_bars(load_5m('data/index_source/NIFTY50_1min_2026-10.csv')+load_5m('data/index_source/NIFTY50_1min_2026-11.csv'))
+    baseline,_=run(bars)
+    original=next(t for t in baseline if t['entry_time'].date().isoformat()=='2026-11-04')
+    assert original['exit_reason']=='SL'
+    def at_index_exit(pos,bar,at_close):
+        if at_close and bar.start+timedelta(minutes=5)==original['exit_time']:
+            return {'exit_time':original['exit_time'],'exit_candle':bar.start,'exit_reason':'P&L TSL'}
+    simultaneous,_=run(bars,pnl_exit=at_index_exit)
+    first=next(t for t in simultaneous if t['entry_time']==original['entry_time'])
+    assert first['exit_reason']=='SL' and first['exit_time']==original['exit_time']
+    def one_minute_earlier(pos,bar,at_close):
+        if not at_close and bar.start+timedelta(minutes=5)==original['exit_time']:
+            return {'exit_time':original['exit_time']-timedelta(minutes=1),'exit_candle':bar.start,'exit_reason':'P&L TSL'}
+    earlier,_=run(bars,pnl_exit=one_minute_earlier)
+    first=next(t for t in earlier if t['entry_time']==original['entry_time'])
+    assert first['exit_reason']=='P&L TSL' and first['exit_time']==original['exit_time']-timedelta(minutes=1)
+
+
+def test_index_trail_exit_closes_trade_before_later_pnl_stop():
+    from time_machine.strategy import run, tradingview_comparison_bars
+    bars=tradingview_comparison_bars(load_5m('data/index_source/NIFTY50_1min_2026-10.csv')+load_5m('data/index_source/NIFTY50_1min_2026-11.csv'))
+    baseline,_=run(bars)
+    original=next(t for t in baseline if t['exit_reason']=='Trail SL')
+    def no_earlier_pnl_exit(pos,bar,at_close):
+        return None
+    result,_=run(bars,pnl_exit=no_earlier_pnl_exit)
+    same=next(t for t in result if t['entry_time']==original['entry_time'])
+    assert same['exit_reason']=='Trail SL' and same['exit_time']==original['exit_time']
+
+
+def test_pnl_repeating_steps_and_custom_size(tmp_path):
+    from datetime import date, timedelta
+    from decimal import Decimal
+    from time_machine.pnl_trail import PnlTrail
+    from time_machine.strategy import Bar
+    cal=tmp_path/'calendar.csv';cal.write_text('date,status,expiry\n2026-11-20,OPEN,2026-11-23\n')
+    start=datetime(2026,11,20,10); ts=lambda d:int(d.replace(tzinfo=ZoneInfo('Asia/Kolkata')).timestamp())
+    for position,step,prices,locked in [('buy',1000,[100,180,159],3000),('sell',1000,[100,20,41],3000),('buy',500,[100,125,109],500)]:
+        atm={ts(start+timedelta(minutes=i)):{'expiry':'2026-11-23','strike.Strikes':'25000','meta.lotsize':'50','strike.CallLTP':str(v),'strike.PutLTP':str(v)} for i,v in enumerate(prices)}
+        tracker=PnlTrail(atm,cal,tmp_path/'quotes.csv',position,Decimal(step),date(2026,11,20),date(2026,11,20))
+        event=tracker({'entry_time':start,'direction':'BUY'},Bar(start,1,1,1,1),False)
+        assert event['exit_time']==start+timedelta(minutes=2)
+        assert Decimal(event['pnl_locked'])==locked
+
+
+def test_pnl_step_validation():
+    import pytest
+    from time_machine.service import calculate
+    for step in [0,-1,'NaN','inf']:
+        with pytest.raises(ValueError,match='P&L step'):
+            calculate({'pnl_trail':True,'pnl_step':step,'fetch_missing':False})

@@ -55,9 +55,9 @@ def main():
 </div><div class="filter-group"><p class="filter-heading">Strategy</p><div class="switch-list">
 <label class="check"><input id="savedTrail" type="checkbox" disabled aria-describedby="savedTrailHint"><strong>Enable TSL</strong></label><span class="hint" id="savedTrailHint">Saved setting · read-only</span>
 <label class="check"><input id="operator" type="checkbox"><strong>Enable Operator Mode</strong></label>
-</div></div><div class="filter-group"><p class="filter-heading">Saved parameters</p><div class="value-grid">
-<label class="field" for="savedReward">Risk : reward<input id="savedReward" type="text" readonly value="—"></label>
-<label class="field" for="savedBuffer">Entry buffer (%)<input id="savedBuffer" type="text" readonly value="—"></label>
+</div></div><div class="filter-group"><p class="filter-heading">Saved parameters · read-only</p><div class="value-grid">
+<label class="field" for="savedReward">Risk : reward<input id="savedReward" type="text" disabled value="—"></label>
+<label class="field" for="savedBuffer">Entry buffer (%)<input id="savedBuffer" type="text" disabled value="—"></label>
 </div></div>
 <button class="button" id="run" type="submit">Apply dates</button>
 <p class="status" id="status" role="status" aria-live="polite"></p>
@@ -75,7 +75,7 @@ async function run(){const btn=$('run');btn.disabled=true;status('Loading saved 
     template=replace_once(template,"$('direction').addEventListener('change',", "$('optionPosition').addEventListener('change',run);$('direction').addEventListener('change',")
     template=replace_once(template,"$('direction').addEventListener('change',", "$('operator').addEventListener('change',run);$('direction').addEventListener('change',")
     template=replace_once(template,'run(false);','run();')
-    template=replace_once(template,'</style>', '.settings input[readonly]{background:#f4f8f8;color:#526b77}</style>')
+    template=replace_once(template,'</style>', '.settings input:disabled:not([type=checkbox]){background:#f4f8f8;color:#526b77;opacity:1;cursor:not-allowed}</style>')
     (ROOT/'index.html').write_text(template)
     for mode, result in variants.items():
         print(f'Operator {mode}: {len(result["trades"])} trades, {result["incomplete_option_prices"]} incomplete.')

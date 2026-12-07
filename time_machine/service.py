@@ -8,6 +8,7 @@ import yaml
 from time_machine.strategy import load_5m, run, tradingview_comparison_bars
 from time_machine.prices import load_atm, enrich
 from time_machine.tradingview import load_tradingview
+from time_machine.pnl_trail import PnlTrail
 from opstra_client import Client, StopCollection
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,9 +21,15 @@ def calculate(settings, client_factory=None):
     fetch=settings.get('fetch_missing', True)
     source=settings.get('source','python')
     position=settings.get('option_position','buy')
+    pnl_enabled=settings.get('pnl_trail',False)
     if source not in ('python','tradingview'): raise ValueError('Unknown trade source')
     if position not in ('buy','sell'): raise ValueError('Unknown option position')
-    if not isinstance(trail,bool) or not isinstance(fetch,bool) or not isinstance(operator,bool): raise ValueError('Switches must be true or false')
+    if not isinstance(trail,bool) or not isinstance(fetch,bool) or not isinstance(operator,bool) or not isinstance(pnl_enabled,bool): raise ValueError('Switches must be true or false')
+    try:
+        pnl_step=Decimal(str(settings.get('pnl_step',1000)))
+        if not pnl_step.is_finite() or pnl_step<=0: raise ValueError()
+    except (ArithmeticError,ValueError,TypeError): raise ValueError('P&L step must be a positive number')
+    if pnl_enabled and source!='python': raise ValueError('P&L TSL requires the Python backtest')
     try:
         rr=float(settings.get('risk_reward',6.0));buffer_pct=float(settings.get('buffer_pct',0.01))
     except (TypeError,ValueError): raise ValueError('Risk/reward and entry buffer must be numbers')
@@ -40,17 +47,10 @@ def calculate(settings, client_factory=None):
         end=date.fromisoformat(settings.get('end_date') or str(max(latest,datetime.now(ZoneInfo('Asia/Kolkata')).date())))
     except (TypeError, ValueError): raise ValueError('Dates must use YYYY-MM-DD')
     if start>end: raise ValueError('Start date must be on or before end date')
-    if source=='tradingview':
-        trades=load_tradingview(ROOT/'data/tradingview_trades.csv');refs=[]
-    else:
-        trades, refs=run(bars, buffer_pct=buffer_pct, risk_reward=rr, trail=trail, operator=operator)
-    # Run the full history first: the cycle anchor and position state need prior bars.
-    trades=[trade for trade in trades if start <= trade['entry_time'].date() <= end]
     atm={}
     for month in ('09','10','11','12'):
         path=ROOT/f'data/NIFTY_ATM_2026-{month}.csv'
         if path.exists(): atm.update(load_atm(path))
-    args=(trades, atm, ROOT/'calendar_backtest.csv')
     opts={'cache_path': ROOT/'data/time_machine_option_quotes.csv','position':position}
     client=None; warning=''
     if fetch:
@@ -62,12 +62,36 @@ def calculate(settings, client_factory=None):
             client=(client_factory or Client)(config)
         except (OSError,ValueError) as exc:
             warning=f'Opstra session unavailable: {exc}. Showing available saved quotes.'
+    tracker=PnlTrail(atm,ROOT/'calendar_backtest.csv',opts['cache_path'],position,pnl_step,start,end,client) if pnl_enabled else None
+    if source=='tradingview':
+        trades=load_tradingview(ROOT/'data/tradingview_trades.csv');refs=[]
+    else:
+        trades, refs=run(bars, buffer_pct=buffer_pct, risk_reward=rr, trail=trail, operator=operator,pnl_exit=tracker)
+    # Run the full history first: the cycle anchor and position state need prior bars.
+    trades=[trade for trade in trades if start <= trade['entry_time'].date() <= end]
+    args=(trades, atm, ROOT/'calendar_backtest.csv')
+    if tracker and tracker.warning:
+        warning=tracker.warning
+        client=tracker.client
     try:
         rows, count=enrich(*args,client=client,**opts)
     except StopCollection as exc:
         # Retain successfully cached prices; never invent the unavailable ones.
         warning=f'Could not fetch all option quotes: {exc}. Showing available saved quotes.'
         rows,count=enrich(*args,client=None,**opts)
+    if tracker:
+        count+=tracker.requests
+        uncertain_days=set()
+        for row in rows:
+            if row.get('_pnl_error'):
+                row['status']='P&L TSL unverified: '+row.pop('_pnl_error')
+                uncertain_days.add(row['entry_time'][:10])
+            elif row['entry_time'][:10] in uncertain_days:
+                row['status']='P&L TSL unverified: earlier trade on this day has missing prices'
+            if row['entry_time'][:10] in uncertain_days:
+                row['option_exit']='';row['option_points']=''
+        if any(r['status'].startswith('P&L TSL unverified') for r in rows):
+            warning=(warning+' ' if warning else '')+'Some P&L TSL paths have missing one-minute prices; those trades and subsequent signals may be uncertain.'
     for row in rows:
         for label in ('entry','exit'):
             dt=datetime.fromisoformat(row[label+'_time']).replace(tzinfo=ZoneInfo('Asia/Kolkata'))
@@ -80,10 +104,12 @@ def calculate(settings, client_factory=None):
                 except (ValueError, ArithmeticError):
                     row['lot_size']=None
             index_close=row['index_entry'] if label=='entry' else row['exit_bar_close']
-            row[label+'_spot_difference']=str(Decimal(snap['meta.spotPrice'])-Decimal(str(index_close))) if snap and snap.get('meta.spotPrice') not in ('',None,'-') else ''
+            row[label+'_spot_difference']=str(Decimal(snap['meta.spotPrice'])-Decimal(str(index_close))) if index_close is not None and snap and snap.get('meta.spotPrice') not in ('',None,'-') else ''
     completed=sum(r['status']=='Complete' for r in rows)
-    return {'settings':{'source':source,'option_position':position,'trail':trail,'operator':operator,'risk_reward':rr,'buffer_pct':buffer_pct,'start_date':str(start),'end_date':str(end)},
+    return {'settings':{'source':source,'option_position':position,'trail':trail,'operator':operator,'risk_reward':rr,'buffer_pct':buffer_pct,'pnl_trail':pnl_enabled,'pnl_step':float(pnl_step),'start_date':str(start),'end_date':str(end)},
             'candles':len(bars),'reference_candles':len(refs),'trades':rows,
             'complete_option_prices':completed,'incomplete_option_prices':len(rows)-completed,
+            'pnl_tsl_exits':sum(r['exit_reason']=='P&L TSL' and r['status']=='Complete' for r in rows),
+            'pnl_tsl_unverified':sum(r['status'].startswith('P&L TSL unverified') for r in rows),
             'additional_opstra_requests':count,'warning':warning,
             'target_timing_proxies':sum(r['exit_reason']=='TP' for r in rows)}
