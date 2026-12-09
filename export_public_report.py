@@ -7,6 +7,7 @@ import csv
 import json
 from pathlib import Path
 from time_machine.service import calculate, ROOT
+from weekly_strangle.service import calculate as calculate_strangle
 
 
 def replace_once(text, old, new):
@@ -93,6 +94,17 @@ async function run(){const btn=$('run');btn.disabled=true;status('Loading saved 
     template=replace_once(template,'Comparison results are not available for this option position yet.', 'No published comparisons for this option position. Ask the admin to publish them.')
     template=replace_once(template,'</style>', '.settings input:disabled:not([type=checkbox]){background:#f4f8f8;color:#526b77;opacity:1;cursor:not-allowed}</style>')
     (ROOT/'index.html').write_text(template)
+    # GitHub Pages serves saved snapshots only; it cannot run the Python service.
+    strangle = calculate_strangle({})
+    (output/'strangle.json').write_text(json.dumps(strangle,ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n')
+    page=(ROOT/'weekly_strangle/index.html').read_text()
+    page=replace_once(page,'<form id="settings">','<form id="settings"><fieldset disabled style="border:0;padding:0;margin:0">')
+    page=replace_once(page,'</form></aside>','</fieldset></form></aside>')
+    page=replace_once(page,'Update preview</button>', 'Saved settings · read-only</button>')
+    page=replace_once(page,"fetch('/api/strangle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})", "fetch('site-data/strangle.json')")
+    page=replace_once(page,'Preview based on locally saved snapshots.', 'Showing published saved results; settings and prices are updated by the admin.')
+    page=replace_once(page,'NIFTY options · Historical review','NIFTY options · Read-only historical report')
+    (ROOT/'weekly-strangle.html').write_text(page)
     for mode, result in variants.items():
         print(f'Operator {mode}: {len(result["trades"])} trades, {result["incomplete_option_prices"]} incomplete.')
     print('Built index.html and site-data. No Opstra requests made.')

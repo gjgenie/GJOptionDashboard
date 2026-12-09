@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 from time_machine.service import calculate, ROOT
+from weekly_strangle.service import calculate as calculate_strangle
 
 LOCK=threading.Lock()
 class Handler(BaseHTTPRequestHandler):
@@ -17,11 +18,13 @@ class Handler(BaseHTTPRequestHandler):
         path=urlparse(self.path).path
         if path == '/static/gj-logo.png':
             self.send(200,(ROOT/'static/gj-logo.png').read_bytes(),'image/png');return
+        if path == '/weekly-strangle.html':
+            self.send(200,(ROOT/'weekly_strangle/index.html').read_bytes(),'text/html; charset=utf-8');return
         if path not in ('/', '/index.html'):
             self.send(404,b'Not found','text/plain');return
         self.send(200,(ROOT/'time_machine/index.html').read_bytes(),'text/html; charset=utf-8')
     def do_POST(self):
-        if self.path!='/api/backtest': self.send(404,b'Not found','text/plain');return
+        if self.path not in ('/api/backtest','/api/strangle'): self.send(404,b'Not found','text/plain');return
         origin=self.headers.get('Origin','')
         if origin and origin != f'http://127.0.0.1:{self.server.server_port}':
             self.send(403,b'Forbidden','text/plain');return
@@ -30,7 +33,7 @@ class Handler(BaseHTTPRequestHandler):
             if length<1 or length>4096:raise ValueError('Invalid request size')
             if self.headers.get_content_type() != 'application/json':raise ValueError('Expected JSON')
             payload=json.loads(self.rfile.read(length))
-            with LOCK: result=calculate(payload)
+            with LOCK: result=(calculate_strangle(payload) if self.path=='/api/strangle' else calculate(payload))
             self.send(200,json.dumps(result,allow_nan=False).encode(),'application/json')
         except (ValueError,KeyError,TypeError,json.JSONDecodeError) as e:
             self.send(400,json.dumps({'error':str(e)}).encode(),'application/json')
