@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from time_machine.service import calculate, ROOT
 from weekly_strangle.service import calculate as calculate_strangle
+from weekly_strangle.static_export import snapshot_bundle
 
 
 def replace_once(text, old, new):
@@ -39,6 +40,9 @@ def main():
         for enabled in (False,True):
             for reward in range(1,7):
                 variants[f"fixed_{'on' if enabled else 'off'}{suffix}_rr{reward}"]=calculate({**settings,'trail':False,'risk_reward':reward,'operator':enabled,'option_position':position,'pnl_trail':False,'pnl_activation':args.pnl_activation,'pnl_profit_step':args.pnl_profit_step,'pnl_trail_step':args.pnl_trail_step})
+            for activation,step in ((1000,1000),(1000,500),(2000,1000),(2000,500)):
+                key=f"fixed_{'on' if enabled else 'off'}{suffix}_rr1_pnl_{activation}_{step}_{step}"
+                variants[key]=calculate({**settings,'trail':False,'risk_reward':1,'operator':enabled,'option_position':position,'pnl_trail':True,'pnl_activation':activation,'pnl_profit_step':step,'pnl_trail_step':step})
         if (ROOT/'data/tradingview_trades.csv').exists():
             variants['tradingview'+suffix]=calculate({**settings,'source':'tradingview','option_position':position})
             variants['tradingview'+suffix]['warning']=''
@@ -94,17 +98,17 @@ async function run(){const btn=$('run');btn.disabled=true;status('Loading saved 
     template=replace_once(template,'Comparison results are not available for this option position yet.', 'No published comparisons for this option position. Ask the admin to publish them.')
     template=replace_once(template,'</style>', '.settings input:disabled:not([type=checkbox]){background:#f4f8f8;color:#526b77;opacity:1;cursor:not-allowed}</style>')
     (ROOT/'index.html').write_text(template)
-    # GitHub Pages serves saved snapshots only; it cannot run the Python service.
+    # The public page can recalculate locally in the browser from these saved chains.
     strangle = calculate_strangle({})
     (output/'strangle.json').write_text(json.dumps(strangle,ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n')
+    snapshots = snapshot_bundle()
+    (output/'strangle-snapshots.json').write_text(json.dumps(snapshots,ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n')
     page=(ROOT/'weekly_strangle/index.html').read_text()
-    page=replace_once(page,'<form id="settings">','<form id="settings"><fieldset disabled style="border:0;padding:0;margin:0">')
-    page=replace_once(page,'</form></aside>','</fieldset></form></aside>')
-    page=replace_once(page,'Update preview</button>', 'Saved settings · read-only</button>')
-    page=replace_once(page,"fetch('/api/strangle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})", "fetch('site-data/strangle.json')")
-    page=replace_once(page,'Preview based on locally saved snapshots.', 'Showing published saved results; settings and prices are updated by the admin.')
-    page=replace_once(page,'NIFTY options · Historical review','NIFTY options · Read-only historical report')
+    start=page.index('async function showCached()')
+    end=page.index('</script></body></html>',start)
+    page=page[:start]+(ROOT/'weekly_strangle/static_preview.js').read_text()+page[end:]
     (ROOT/'weekly-strangle.html').write_text(page)
+    print(f"Exported {len(snapshots['chains'])} saved strangle snapshots.")
     for mode, result in variants.items():
         print(f'Operator {mode}: {len(result["trades"])} trades, {result["incomplete_option_prices"]} incomplete.')
     print('Built index.html and site-data. No Opstra requests made.')

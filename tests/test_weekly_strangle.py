@@ -57,3 +57,123 @@ def test_monitor_confirms_exit_only_when_earlier_minutes_are_available(tmp_path)
     result=monitor(entry,moment,expiry,settings,tmp_path,until=later)
     assert result['status']=='Unverified' and result['missing']==1
     assert result['exit']['verified'] is False
+
+
+def test_preview_fetches_missing_chains_once_and_reuses_them(tmp_path, monkeypatch):
+    import json
+    from datetime import date, timedelta
+    from weekly_strangle import preview_job
+    from weekly_strangle.service import TZ
+    day=date(2026,12,8);moment=datetime(2026,12,8,15,0,tzinfo=TZ)
+    monkeypatch.setattr(preview_job,'ENTRY_DAYS',(day,))
+    class FakeClient:
+        def __init__(self):self.calls=[]
+        def fetch(self,at,symbol,expiry):
+            self.calls.append((at,symbol,expiry))
+            result=chain()
+            if at==moment+timedelta(minutes=1):
+                for row in result['optionchaindata']:
+                    if row['Strikes']==26500:row['CallLTP']=100
+                    if row['Strikes']==25400:row['PutLTP']=80
+            return result
+    client=FakeClient();updates=[]
+    result=preview_job.collect({},tmp_path,client,updates.append,until=moment+timedelta(minutes=1))
+    assert result['requests']==2 and result['saved']==2 and len(client.calls)==2
+    assert all(path.exists() for path in (preview_job.chain_path(moment,date(2026,12,22),tmp_path),preview_job.chain_path(moment+timedelta(minutes=1),date(2026,12,22),tmp_path)))
+    result=preview_job.collect({},tmp_path,client,updates.append,until=moment+timedelta(minutes=1))
+    assert result['requests']==0 and len(client.calls)==2
+
+
+def test_preview_unavailable_prices_remain_unavailable(tmp_path, monkeypatch):
+    from datetime import date
+    from weekly_strangle import preview_job
+    from weekly_strangle.service import TZ
+    day=date(2026,12,8);moment=datetime(2026,12,8,15,0,tzinfo=TZ)
+    monkeypatch.setattr(preview_job,'ENTRY_DAYS',(day,))
+    class EmptyClient:
+        def fetch(self,*args):return None
+    result=preview_job.collect({},tmp_path,EmptyClient(),lambda x:None,until=moment)
+    assert result['requests']==1 and result['saved']==0 and result['unavailable']==1
+
+
+def test_monitor_stops_at_1515_inclusive(tmp_path):
+    import json
+    from datetime import date, timedelta
+    from weekly_strangle.service import monitor, chain_path, TZ
+    moment=datetime(2026,12,1,15,14,tzinfo=TZ);expiry=date(2026,12,15)
+    entry=entry_from_chain(chain(),Decimal(1));settings=get_settings({'entry_time':'15:14'})
+    for minute in range(2):
+        path=chain_path(moment+timedelta(minutes=minute),expiry,tmp_path);path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(json.dumps({'optionchaindata':[{'Strikes':26500,'CallLTP':146},{'Strikes':25400,'PutLTP':86}]}))
+    result=monitor(entry,moment,expiry,settings,tmp_path,until=moment+timedelta(minutes=3))
+    assert result['status']=='Open' and result['observed']==2 and result['missing']==0
+    with pytest.raises(ValueError):get_settings({'entry_time':'15:16'})
+
+
+def test_preview_job_does_not_fetch_after_1515(tmp_path,monkeypatch):
+    from datetime import date,timedelta
+    from weekly_strangle import preview_job
+    from weekly_strangle.service import TZ
+    day=date(2026,12,8);moment=datetime(2026,12,8,15,14,tzinfo=TZ)
+    monkeypatch.setattr(preview_job,'ENTRY_DAYS',(day,))
+    class FakeClient:
+        def __init__(self):self.calls=[]
+        def fetch(self,at,symbol,expiry):self.calls.append(at);return chain()
+    client=FakeClient()
+    result=preview_job.collect({'entry_time':'15:14'},tmp_path,client,lambda _:None,until=moment+timedelta(minutes=3))
+    assert result['requests']==2
+    assert [at.strftime('%H:%M') for at in client.calls]==['15:14','15:15']
+
+
+def test_monitor_ignores_only_0915(tmp_path):
+    import json
+    from datetime import date, timedelta
+    from weekly_strangle.service import monitor, chain_path, TZ
+    moment=datetime(2026,12,2,9,15,tzinfo=TZ);expiry=date(2026,12,15)
+    entry=entry_from_chain(chain(),Decimal(1));settings=get_settings({})
+    path=chain_path(moment+timedelta(minutes=1),expiry,tmp_path);path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_text(json.dumps({'optionchaindata':[{'Strikes':26500,'CallLTP':146},{'Strikes':25400,'PutLTP':86}]}))
+    result=monitor(entry,moment,expiry,settings,tmp_path,until=moment+timedelta(minutes=1))
+    assert result['status']=='Open' and result['observed']==1 and result['missing']==0
+
+
+def test_static_preview_matches_local_calculation_and_marks_gaps(tmp_path):
+    import json
+    import shutil
+    import subprocess
+    from datetime import date, timedelta
+    from pathlib import Path
+    from weekly_strangle.service import TZ, chain_path
+    from weekly_strangle.static_export import snapshot_bundle
+    if not shutil.which('node'):
+        pytest.skip('Node is required to exercise the browser calculation')
+    expiry=date(2026,12,15)
+    moment=datetime(2026,12,1,15,0,tzinfo=TZ)
+    for offset in (0, 1, 3):
+        payload=chain()
+        if offset == 3:
+            for row in payload['optionchaindata']:
+                if row['Strikes']==26500: row['CallLTP']=100
+                if row['Strikes']==25400: row['PutLTP']=80
+        path=chain_path(moment+timedelta(minutes=offset),expiry,tmp_path)
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(json.dumps(payload))
+    inputs={'underlying':'NIFTY','entry_time':'15:00','lots':1,'expiry_offset':2,
+            'sl_before':-5000,'target_before':5000,'sl_after':-3000,'target_after':3000}
+    js_path=Path(__file__).resolve().parents[1]/'weekly_strangle'/'static_preview.js'
+    script='const fs=require("fs"); const data=JSON.parse(fs.readFileSync(0,"utf8")); console.log(JSON.stringify(require(process.argv[1]).calculateSaved(data.settings,data.bundle)))'
+    output=subprocess.check_output(['node','-e',script,str(js_path)],input=json.dumps({'settings':inputs,'bundle':snapshot_bundle(tmp_path)}),text=True)
+    online=json.loads(output)['entries'];local=calculate(inputs,root=tmp_path)['entries']
+    for a,b in zip(online,local):
+        assert a['status']==b['status']
+        assert a.get('monitor')==b.get('monitor')
+        assert a.get('ce_strike')==b.get('ce_strike')
+        assert a.get('pe_strike')==b.get('pe_strike')
+    assert online[0]['monitor']['missing']==1
+    assert not online[0]['monitor']['exit']['verified']
+    assert online[1]['status']=='Entry data unavailable'
+
+
+def test_unsupported_underlying_rejected():
+    with pytest.raises(ValueError,match='Only NIFTY'):
+        get_settings({'underlying':'BANKNIFTY'})

@@ -1,12 +1,19 @@
 """Local-only report server. No remote access or account credentials in the page."""
 import argparse
 import json
+import os
+import re
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from time_machine.service import calculate, ROOT
 from weekly_strangle.service import calculate as calculate_strangle
+from weekly_strangle.service import get_settings as validate_strangle
+from weekly_strangle.preview_job import JOB_DIR, write_job
+from uuid import uuid4
 
 LOCK=threading.Lock()
 class Handler(BaseHTTPRequestHandler):
@@ -15,7 +22,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(body)
     def do_GET(self):
-        path=urlparse(self.path).path
+        parsed=urlparse(self.path);path=parsed.path
+        if path == '/api/strangle-job':
+            job_id=parse_qs(parsed.query).get('id',[''])[0]
+            if not re.fullmatch(r'[0-9a-f]{32}',job_id):self.send(400,b'{"error":"Invalid job ID"}','application/json');return
+            job_path=JOB_DIR/(job_id+'.json')
+            if not job_path.exists():self.send(404,b'{"error":"Job not found"}','application/json');return
+            self.send(200,job_path.read_bytes(),'application/json');return
         if path == '/static/gj-logo.png':
             self.send(200,(ROOT/'static/gj-logo.png').read_bytes(),'image/png');return
         if path == '/weekly-strangle.html':
@@ -24,7 +37,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(404,b'Not found','text/plain');return
         self.send(200,(ROOT/'time_machine/index.html').read_bytes(),'text/html; charset=utf-8')
     def do_POST(self):
-        if self.path not in ('/api/backtest','/api/strangle'): self.send(404,b'Not found','text/plain');return
+        if self.path not in ('/api/backtest','/api/strangle','/api/strangle-job'): self.send(404,b'Not found','text/plain');return
         origin=self.headers.get('Origin','')
         if origin and origin != f'http://127.0.0.1:{self.server.server_port}':
             self.send(403,b'Forbidden','text/plain');return
@@ -33,6 +46,18 @@ class Handler(BaseHTTPRequestHandler):
             if length<1 or length>4096:raise ValueError('Invalid request size')
             if self.headers.get_content_type() != 'application/json':raise ValueError('Expected JSON')
             payload=json.loads(self.rfile.read(length))
+            if self.path=='/api/strangle-job':
+                if not isinstance(payload,dict):raise ValueError('Settings must be an object')
+                validate_strangle(payload)
+                cached=calculate_strangle(payload)
+                if all(entry.get('monitor') is not None and entry['monitor']['missing']==0 for entry in cached['entries']):
+                    self.send(200,json.dumps({'result':cached}).encode(),'application/json');return
+                job_id=uuid4().hex
+                write_job(JOB_DIR/(job_id+'.json'),{'status':'queued','message':'Preparing preview…','params':payload,'requests':0,'saved':0,'unavailable':0})
+                (ROOT/'logs').mkdir(exist_ok=True)
+                with (ROOT/'logs/strangle_preview.log').open('a') as log:
+                    subprocess.Popen([sys.executable,'-u',str(ROOT/'weekly_strangle/preview_job.py'),job_id],cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
+                self.send(202,json.dumps({'id':job_id}).encode(),'application/json');return
             with LOCK: result=(calculate_strangle(payload) if self.path=='/api/strangle' else calculate(payload))
             self.send(200,json.dumps(result,allow_nan=False).encode(),'application/json')
         except (ValueError,KeyError,TypeError,json.JSONDecodeError) as e:

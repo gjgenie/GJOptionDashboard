@@ -8,7 +8,12 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parent.parent
 TZ = ZoneInfo('Asia/Kolkata')
 ENTRY_DAYS = (date(2026, 12, 1), date(2026, 12, 8))
-REVIEW_END = datetime(2026, 12, 8, 15, 29, tzinfo=TZ)
+REVIEW_END = datetime(2026, 12, 8, 15, 15, tzinfo=TZ)
+
+
+def monitoring_minute(at):
+    """Ignore 09:15; review regular weekdays from 09:16 through 15:15 IST."""
+    return at.weekday() < 5 and time(9, 16) <= at.time() <= time(15, 15)
 
 
 def num(value):
@@ -20,6 +25,8 @@ def num(value):
 
 
 def get_settings(params):
+    if str(params.get('underlying', 'NIFTY')).strip().upper() != 'NIFTY':
+        raise ValueError('Only NIFTY snapshots are available; contact the admin for another underlying')
     defaults = {'lots': 1, 'expiry_offset': 2, 'sl_before': -5000, 'target_before': 5000,
                 'sl_after': -3000, 'target_after': 3000}
     result = {}
@@ -38,8 +45,8 @@ def get_settings(params):
         entry_time = time.fromisoformat(params.get('entry_time', '15:00'))
     except (TypeError, ValueError):
         raise ValueError('Choose a valid entry time')
-    if entry_time.second or entry_time.microsecond or entry_time.tzinfo or not time(9, 15) <= entry_time < time(15, 30):
-        raise ValueError('Entry time must be a whole minute during market hours')
+    if entry_time.second or entry_time.microsecond or entry_time.tzinfo or not time(9, 15) <= entry_time <= time(15, 15):
+        raise ValueError('Entry time must be a whole minute between 09:15 and 15:15 IST')
     result['entry_time'] = entry_time
     return result
 
@@ -102,7 +109,7 @@ def monitor(entry, moment, expiry, settings, root=ROOT, until=None):
     first_candidate = None
     last = None
     while current <= until and current.date() <= expiry:
-        if current.weekday() < 5 and time(9, 15) <= current.time() < time(15, 30):
+        if monitoring_minute(current):
             path = chain_path(current, expiry, root)
             try:
                 payload = json.loads(path.read_text())
