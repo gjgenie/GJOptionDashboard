@@ -14,7 +14,7 @@ sys.path.insert(0,str(ROOT))
 from csv_manager import extract
 from opstra_client import Client, StopCollection
 from weekly_strangle.collect_monitor import option_prices, save_atomic
-from weekly_strangle.service import ENTRY_DAYS, REVIEW_END, TZ, calculate, chain_path, entry_from_chain, get_settings, monitoring_minute, trigger
+from weekly_strangle.service import ENTRY_DAYS, TZ, calculate, chain_path, entry_from_chain, get_settings, monitoring_minute, trigger, review_end
 
 JOB_DIR=ROOT/'checkpoints'/'strangle_preview_jobs'
 
@@ -32,7 +32,7 @@ def write_job(path, state):
 
 def collect(params, root, client, progress, until=None):
     """Fetch only missing chains, stopping once a first potential exit is found."""
-    settings=get_settings(params);until=min(until or datetime.now(TZ),REVIEW_END)
+    settings=get_settings(params);until=min(until or review_end(),review_end())
     counters={'requests':0,'saved':0,'unavailable':0,'cached':0}
     def update(message):progress({**counters,'message':message})
     def obtain(moment,expiry,entry=None):

@@ -177,3 +177,24 @@ def test_static_preview_matches_local_calculation_and_marks_gaps(tmp_path):
 def test_unsupported_underlying_rejected():
     with pytest.raises(ValueError,match='Only NIFTY'):
         get_settings({'underlying':'BANKNIFTY'})
+
+
+def test_review_cutoff_tracks_completed_market_minutes():
+    from weekly_strangle.service import TZ, review_end
+    assert review_end(datetime(2026,12,9,14,22,48,tzinfo=TZ)) == datetime(2026,12,9,14,22,tzinfo=TZ)
+    assert review_end(datetime(2026,12,9,16,0,tzinfo=TZ)) == datetime(2026,12,9,15,15,tzinfo=TZ)
+    assert review_end(datetime(2026,12,14,9,0,tzinfo=TZ)) == datetime(2026,12,11,15,15,tzinfo=TZ)
+
+
+def test_public_snapshot_bundle_includes_current_review_day(tmp_path, monkeypatch):
+    import json
+    from datetime import date
+    from weekly_strangle import static_export
+    from weekly_strangle.service import TZ, chain_path
+    moment=datetime(2026,12,9,10,0,tzinfo=TZ)
+    monkeypatch.setattr(static_export,'review_end',lambda: datetime(2026,12,9,15,15,tzinfo=TZ))
+    path=chain_path(moment,date(2026,12,22),tmp_path);path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_text(json.dumps(chain()))
+    bundle=static_export.snapshot_bundle(tmp_path)
+    assert f'{int(moment.timestamp())}_2026-12-22' in bundle['chains']
+    assert bundle['review_until']=='2026-12-09T15:15:00+05:30'

@@ -2,16 +2,17 @@
 import json
 from datetime import date, datetime, time
 from pathlib import Path
-from .service import ROOT, TZ, num
+from .service import ROOT, TZ, num, review_end
 
 
 def snapshot_bundle(root=ROOT):
     chains = {}
+    cutoff = review_end()
     for path in (root / 'data' / 'time_machine_chains').glob('NIFTY_*.json'):
         try:
             _, timestamp, expiry = path.stem.split('_')
             at = datetime.fromtimestamp(int(timestamp), TZ)
-            if not (date(2026, 12, 1) <= at.date() <= date(2026, 12, 8)):
+            if not (date(2026, 12, 1) <= at.date() <= cutoff.date()) or at > cutoff:
                 continue
             if at.weekday() >= 5 or not time(9, 15) <= at.time() <= time(15, 15):
                 continue
@@ -34,4 +35,4 @@ def snapshot_bundle(root=ROOT):
             chains[f'{timestamp}_{expiry}'] = [number(payload.get('spotPrice')), number(payload.get('lotsize')), clean]
         except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError, OverflowError):
             continue
-    return {'chains': chains}
+    return {'chains': chains, 'review_until': cutoff.isoformat()}

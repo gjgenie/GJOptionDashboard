@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(ROOT))
 from csv_manager import extract
 from opstra_client import Client, StopCollection
-from weekly_strangle.service import ENTRY_DAYS, REVIEW_END, TZ, chain_path, entry_from_chain, get_settings, monitoring_minute, num, trigger
+from weekly_strangle.service import ENTRY_DAYS, TZ, chain_path, entry_from_chain, get_settings, monitoring_minute, num, trigger, review_end
 
 
 def save_atomic(path, payload):
@@ -60,7 +60,7 @@ def main():
             if not entrypath.exists():raise StopCollection(f'Missing entry snapshot for {day}')
             entry=entry_from_chain(json.loads(entrypath.read_text()),settings['lots'])
             print(f'{day}: collecting original CE {entry["ce_strike"]} and PE {entry["pe_strike"]}, expiry {expiry}',flush=True)
-            current=moment;end=min(REVIEW_END,datetime.now(TZ));fetched=0;missing=0;cached=0
+            current=moment;end=review_end();fetched=0;missing=0;cached=0
             while current<=end:
                 if not monitoring_minute(current):
                     current+=timedelta(minutes=1);continue

@@ -8,7 +8,15 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parent.parent
 TZ = ZoneInfo('Asia/Kolkata')
 ENTRY_DAYS = (date(2026, 12, 1), date(2026, 12, 8))
-REVIEW_END = datetime(2026, 12, 8, 15, 15, tzinfo=TZ)
+def review_end(now=None):
+    """Last completed monitoring minute, capped at 15:15 IST on weekdays."""
+    now = (now or datetime.now(TZ)).astimezone(TZ).replace(second=0, microsecond=0)
+    if now.weekday() < 5 and now.time() >= time(9, 16):
+        return min(now, datetime.combine(now.date(), time(15, 15), TZ))
+    previous = now.date() - timedelta(days=1)
+    while previous.weekday() >= 5:
+        previous -= timedelta(days=1)
+    return datetime.combine(previous, time(15, 15), TZ)
 
 
 def monitoring_minute(at):
@@ -102,7 +110,7 @@ def trigger(pnl, at, settings):
 
 def monitor(entry, moment, expiry, settings, root=ROOT, until=None):
     """Evaluate one fixed pair chronologically; gaps prevent claiming a confirmed exit."""
-    until = min(until or datetime.now(TZ), REVIEW_END)
+    until = min(until or review_end(), review_end())
     current = moment
     missing = 0
     observed = 0
@@ -157,5 +165,5 @@ def calculate(params, root=ROOT):
             except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
                 trade['detail'] = str(exc)
         result.append(trade)
-    return {'entries': result, 'settings': {k:(v.isoformat(timespec='minutes') if isinstance(v,time) else float(v)) for k,v in settings.items()},
+    return {'entries': result, 'review_until': review_end().isoformat(), 'settings': {k:(v.isoformat(timespec='minutes') if isinstance(v,time) else float(v)) for k,v in settings.items()},
             'note':'Historical review only. Missing snapshots prevent a verified exit. No orders are placed.'}

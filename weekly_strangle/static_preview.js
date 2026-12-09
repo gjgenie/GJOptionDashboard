@@ -14,7 +14,8 @@ function calculateSaved(settings, bundle) {
   const istParts = ts => new Date((ts + 19800) * 1000).toISOString();
   const asTime = ts => istParts(ts).slice(0, 19) + '+05:30';
   const stamp = (day, clock) => Date.parse(`${day}T${clock}:00+05:30`) / 1000;
-  const end = stamp('2026-12-08', '15:15');
+  const end = Date.parse(bundle.review_until) / 1000;
+  if (!Number.isFinite(end)) throw Error('The published review cutoff is unavailable. Please contact the admin.');
   const entries = ['2026-12-01', '2026-12-08'].map(day => {
     const expiryDate = new Date(`${day}T00:00:00Z`);
     expiryDate.setUTCDate(expiryDate.getUTCDate() + 7 * settings.expiry_offset);
@@ -69,7 +70,7 @@ function calculateSaved(settings, bundle) {
     } catch (error) { trade.detail=error.message; }
     return trade;
   });
-  return {entries};
+  return {entries, review_until:bundle.review_until};
 }
 
 if (typeof module !== 'undefined' && module.exports) module.exports = {calculateSaved};
