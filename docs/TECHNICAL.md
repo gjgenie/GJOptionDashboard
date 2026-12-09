@@ -18,6 +18,7 @@ Collect historical NIFTY option snapshots, run the GJ Index Time Machine strateg
 - On normal weekdays in the current 2026 index data, `tradingview_comparison_bars` excludes a repeated 15:15/15:20 pattern and the 15:25 bar. This inferred adjustment changes cycle counts; it is not a verified exchange rule. Special sessions remain unchanged.
 - On 1 September, the adjusted BUY 10:30 and SELL 13:10 entry candle labels align with the user's screenshot. The screenshot shows a 12:20 trailing exit, while Python's local data produces a 13:00 cycle reset. The user is investigating the Pine stop calculation and accepted the Python result for now. Do not silently force either outcome. In Python the BUY trigger is about 24066.46, initial stop 24009.50, and 12:20 close 24097.65. See `time_machine/README.md` for further limitations and prior comparisons.
 - Calendars and expiries must cover every requested day and be verified for the period; do not extrapolate blindly. `calendar_sep_nov_2026.csv` covers September–November, and `calendar_backtest.csv` is the report's expiry calendar. Extend both as appropriate for future ranges.
+- June–August 2026 use the saved ATM snapshots and `calendar_jun_aug_2026.csv` entries in the backtest calendar. The May 2026 index candles provide warm-up. The ATM collection does not guarantee an exit price for the entry's original contract; retrieve and save missing exact-contract quotes separately.
 
 ## Key files
 

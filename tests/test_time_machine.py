@@ -354,3 +354,33 @@ def test_pnl_activation_and_independent_increments(tmp_path):
         event=tracker({'entry_time':start,'direction':'BUY'},Bar(start,1,1,1,1),False)
         assert event['exit_time']==start+timedelta(minutes=2)
         assert Decimal(event['pnl_locked'])==locked
+
+
+def test_june_july_august_option_snapshots_are_loaded(tmp_path, monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from time_machine import service
+    (tmp_path/'data'/'index_source').mkdir(parents=True)
+    (tmp_path/'data'/'index_source'/'NIFTY50_1min_2026-06.csv').touch()
+    for month in ('06','07','08'):
+        (tmp_path/'data'/f'NIFTY_ATM_2026-{month}.csv').touch()
+    loaded=[]
+    monkeypatch.setattr(service,'ROOT',tmp_path)
+    monkeypatch.setattr(service,'load_5m',lambda _: [SimpleNamespace(start=datetime(2026,6,1,9,15))])
+    monkeypatch.setattr(service,'tradingview_comparison_bars',lambda bars:bars)
+    monkeypatch.setattr(service,'load_atm',lambda path: loaded.append(path.name) or {})
+    monkeypatch.setattr(service,'run',lambda bars,**kwargs:([],[]))
+    monkeypatch.setattr(service,'enrich',lambda *args,**kwargs:([],0))
+    service.calculate({'start_date':'2026-06-01','end_date':'2026-08-31','fetch_missing':False})
+    assert loaded == [f'NIFTY_ATM_2026-{month}.csv' for month in ('06','07','08')]
+
+
+def test_collected_june_august_expiries_are_in_backtest_calendar():
+    import csv
+    from pathlib import Path
+    root=Path(__file__).resolve().parents[1]
+    with (root/'calendar_jun_aug_2026.csv').open(newline='') as f:
+        collected={r['date']:r for r in csv.DictReader(f)}
+    with (root/'calendar_backtest.csv').open(newline='') as f:
+        backtest={r['date']:r for r in csv.DictReader(f)}
+    assert all(backtest.get(day)==row for day,row in collected.items())

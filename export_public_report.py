@@ -19,7 +19,7 @@ def replace_once(text, old, new):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--start-date',default='2026-09-01')
+    p.add_argument('--start-date',default='2026-06-01')
     p.add_argument('--end-date',default='2026-12-04')
     p.add_argument('--risk-reward',type=float,default=6.0)
     p.add_argument('--buffer-pct',type=float,default=0.01)
