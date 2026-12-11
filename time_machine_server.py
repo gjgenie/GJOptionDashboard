@@ -1,6 +1,7 @@
 """Local-only report server. No remote access or account credentials in the page."""
 import argparse
 import json
+import fcntl
 import os
 import re
 import subprocess
@@ -16,6 +17,44 @@ from weekly_strangle.preview_job import JOB_DIR, write_job
 from uuid import uuid4
 
 LOCK=threading.Lock()
+
+def prepared_backtest(payload):
+    path=ROOT/'site-data/prepared-comparisons.json'
+    if not path.exists() or not isinstance(payload,dict):return None
+    try:
+        data=json.loads(path.read_text())
+        start=payload.get('start_date');end=payload.get('end_date')
+        if not start or not end or start>end or start<data['start_date'] or end>data['end_date']:return None
+        defaults={'source':'python','option_position':'buy','trail':True,'operator':False,'risk_reward':6,
+                  'buffer_pct':0.01,'pnl_trail':False,'pnl_activation':1000,'pnl_profit_step':500,'pnl_trail_step':500}
+        for variant in data['variants']:
+            settings=variant['settings']
+            if not all(payload.get(key,default)==settings.get(key) for key,default in defaults.items()):continue
+            result=dict(variant);result['settings']={**settings,'start_date':start,'end_date':end}
+            result['trades']=[row for row in variant['trades'] if start<=row['entry_time'][:10]<=end]
+            result['complete_option_prices']=sum(row['status']=='Complete' for row in result['trades'])
+            result['incomplete_option_prices']=len(result['trades'])-result['complete_option_prices']
+            result['pnl_tsl_exits']=sum(row['exit_reason']=='P&L TSL' and row['status']=='Complete' for row in result['trades'])
+            result['pnl_tsl_unverified']=sum(row['status'].startswith('P&L TSL unverified') for row in result['trades'])
+            result['additional_opstra_requests']=0
+            return result
+    except (OSError,ValueError,KeyError,TypeError):return None
+    return None
+
+def calculate_local_backtest(payload):
+    cached=prepared_backtest(payload)
+    if cached is not None:return cached
+    if not isinstance(payload,dict) or not payload.get('fetch_missing',True):return calculate(payload)
+    lock_path=ROOT/'checkpoints/history_collector.lock'
+    lock_path.parent.mkdir(parents=True,exist_ok=True)
+    with lock_path.open('a+') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            result=calculate({**payload,'fetch_missing':False})
+            result['warning']='Background price collection is running; showing saved prices. '+result.get('warning','')
+            return result
+        return calculate(payload)
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, body, content_type):
         self.send_response(status); self.send_header('Content-Type',content_type)
@@ -23,6 +62,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(body)
     def do_GET(self):
         parsed=urlparse(self.path);path=parsed.path
+        if path == '/api/prepared-comparisons':
+            prepared=ROOT/'site-data/prepared-comparisons.json'
+            if not prepared.exists():self.send(404,b'{"error":"No prepared comparisons yet"}','application/json');return
+            self.send(200,prepared.read_bytes(),'application/json');return
         if path == '/api/strangle-job':
             job_id=parse_qs(parsed.query).get('id',[''])[0]
             if not re.fullmatch(r'[0-9a-f]{32}',job_id):self.send(400,b'{"error":"Invalid job ID"}','application/json');return
@@ -58,7 +101,7 @@ class Handler(BaseHTTPRequestHandler):
                 with (ROOT/'logs/strangle_preview.log').open('a') as log:
                     subprocess.Popen([sys.executable,'-u',str(ROOT/'weekly_strangle/preview_job.py'),job_id],cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
                 self.send(202,json.dumps({'id':job_id}).encode(),'application/json');return
-            with LOCK: result=(calculate_strangle(payload) if self.path=='/api/strangle' else calculate(payload))
+            with LOCK: result=(calculate_strangle(payload) if self.path=='/api/strangle' else calculate_local_backtest(payload))
             self.send(200,json.dumps(result,allow_nan=False).encode(),'application/json')
         except (ValueError,KeyError,TypeError,json.JSONDecodeError) as e:
             self.send(400,json.dumps({'error':str(e)}).encode(),'application/json')

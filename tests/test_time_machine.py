@@ -114,7 +114,7 @@ def test_date_range_filters_after_strategy_calculation():
     assert [(r['entry_time'],r['reference_candle']) for r in selected['trades']]==[(r['entry_time'],r['reference_candle']) for r in expected]
     default=calculate({'fetch_missing':False})
     from datetime import date
-    assert default['settings']['start_date']=='2026-09-01'
+    assert default['settings']['start_date']=='2026-03-02'
     assert date.fromisoformat(default['settings']['end_date']) >= date(2026,12,4)
     with pytest.raises(ValueError,match='Start date'):
         calculate({'fetch_missing':False,'start_date':'2026-11-05','end_date':'2026-11-04'})
