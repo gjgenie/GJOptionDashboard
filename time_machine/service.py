@@ -38,19 +38,21 @@ def calculate(settings, client_factory=None):
     if not math.isfinite(rr) or not 0 < rr <= 100: raise ValueError('Risk/reward must be greater than 0 and at most 100')
     if not math.isfinite(buffer_pct) or not 0 <= buffer_pct <= 1: raise ValueError('Entry buffer must be between 0 and 1 percent')
     bars=[]
-    for month in ('02','03','04','05','06','07','08','09','10','11','12'):
+    warmup=ROOT/'data/index_source/NIFTY50_1min_2025-12.csv'
+    if warmup.exists(): bars.extend(load_5m(warmup))
+    for month in ('01','02','03','04','05','06','07','08','09','10','11','12'):
         path=ROOT/f'data/index_source/NIFTY50_1min_2026-{month}.csv'
         if path.exists(): bars.extend(load_5m(path))
     bars=tradingview_comparison_bars(bars)
     if not bars: raise ValueError('No index candles available')
     latest=bars[-1].start.date()
     try:
-        start=date.fromisoformat(settings.get('start_date') or '2026-03-02')
+        start=date.fromisoformat(settings.get('start_date') or '2026-01-01')
         end=date.fromisoformat(settings.get('end_date') or str(max(latest,datetime.now(ZoneInfo('Asia/Kolkata')).date())))
     except (TypeError, ValueError): raise ValueError('Dates must use YYYY-MM-DD')
     if start>end: raise ValueError('Start date must be on or before end date')
     atm={}
-    for month in ('03','04','05','06','07','08','09','10','11','12'):
+    for month in ('01','02','03','04','05','06','07','08','09','10','11','12'):
         path=ROOT/f'data/NIFTY_ATM_2026-{month}.csv'
         if path.exists(): atm.update(load_atm(path))
     opts={'cache_path': ROOT/'data/time_machine_option_quotes.csv','position':position}

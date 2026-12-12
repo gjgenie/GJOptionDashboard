@@ -19,7 +19,7 @@ def replace_once(text, old, new):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--start-date',default='2026-03-02')
+    p.add_argument('--start-date',default='2026-01-01')
     p.add_argument('--end-date',default='2026-12-04')
     p.add_argument('--risk-reward',type=float,default=6.0)
     p.add_argument('--buffer-pct',type=float,default=0.01)
@@ -38,11 +38,12 @@ def main():
                 result=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':pnl_enabled,'pnl_activation':args.pnl_activation,'pnl_profit_step':args.pnl_profit_step,'pnl_trail_step':args.pnl_trail_step})
                 variants[('on' if enabled else 'off')+suffix+('_pnl' if pnl_enabled else '')]=result
             variants[f"{'on' if enabled else 'off'}{suffix}_pnl_2000"]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':True,'pnl_activation':2000,'pnl_profit_step':500,'pnl_trail_step':500})
+            variants[f"{'on' if enabled else 'off'}{suffix}_pnl_500"]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':True,'pnl_activation':500,'pnl_profit_step':500,'pnl_trail_step':500})
             variants[f"{'on' if enabled else 'off'}{suffix}_buffer_002"]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':False,'buffer_pct':0.02})
         for enabled in (False,True):
             for reward in range(1,7):
                 variants[f"fixed_{'on' if enabled else 'off'}{suffix}_rr{reward}"]=calculate({**settings,'trail':False,'risk_reward':reward,'operator':enabled,'option_position':position,'pnl_trail':False,'pnl_activation':args.pnl_activation,'pnl_profit_step':args.pnl_profit_step,'pnl_trail_step':args.pnl_trail_step})
-            for activation,step in ((1000,1000),(1000,500),(2000,1000),(2000,500)):
+            for activation,step in ((500,500),(1000,1000),(1000,500),(2000,1000),(2000,500)):
                 key=f"fixed_{'on' if enabled else 'off'}{suffix}_rr1_pnl_{activation}_{step}_{step}"
                 variants[key]=calculate({**settings,'trail':False,'risk_reward':1,'operator':enabled,'option_position':position,'pnl_trail':True,'pnl_activation':activation,'pnl_profit_step':step,'pnl_trail_step':step})
         if (ROOT/'data/tradingview_trades.csv').exists():
