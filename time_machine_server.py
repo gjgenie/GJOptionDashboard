@@ -2,11 +2,13 @@
 import argparse
 import json
 import fcntl
+import hashlib
 import os
 import re
 import subprocess
 import sys
 import threading
+import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -17,6 +19,20 @@ from weekly_strangle.preview_job import JOB_DIR, write_job
 from uuid import uuid4
 
 LOCK=threading.Lock()
+
+def save_local_backtest(result):
+    """Keep a result for the next explicit public report export."""
+    settings=result['settings']
+    key=hashlib.sha256(json.dumps(settings,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    directory=ROOT/'data'/'time_machine_saved_runs'
+    directory.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(dir=directory,prefix='.run-',suffix='.tmp')
+    try:
+        with os.fdopen(fd,'w') as out:
+            json.dump(result,out,allow_nan=False,separators=(',',':'))
+        os.replace(tmp,directory/(key+'.json'))
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
 
 def prepared_backtest(payload):
     path=ROOT/'site-data/prepared-comparisons.json'
@@ -101,7 +117,9 @@ class Handler(BaseHTTPRequestHandler):
                 with (ROOT/'logs/strangle_preview.log').open('a') as log:
                     subprocess.Popen([sys.executable,'-u',str(ROOT/'weekly_strangle/preview_job.py'),job_id],cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
                 self.send(202,json.dumps({'id':job_id}).encode(),'application/json');return
-            with LOCK: result=(calculate_strangle(payload) if self.path=='/api/strangle' else calculate_local_backtest(payload))
+            with LOCK:
+                result=(calculate_strangle(payload) if self.path=='/api/strangle' else calculate_local_backtest(payload))
+                if self.path=='/api/backtest':save_local_backtest(result)
             self.send(200,json.dumps(result,allow_nan=False).encode(),'application/json')
         except (ValueError,KeyError,TypeError,json.JSONDecodeError) as e:
             self.send(400,json.dumps({'error':str(e)}).encode(),'application/json')

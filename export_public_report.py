@@ -28,6 +28,7 @@ def main():
     p.add_argument('--pnl-trail-step',type=float,default=500.0)
     p.add_argument('--fixed-target',action='store_true')
     p.add_argument('--reuse-existing',action='store_true',help='Preserve existing published combinations and add risk-management results')
+    p.add_argument('--index-only',action='store_true',help='Leave the weekly strangle export unchanged')
     args=p.parse_args()
     settings={'start_date':args.start_date,'end_date':args.end_date,'trail':not args.fixed_target,
               'risk_reward':args.risk_reward,'buffer_pct':args.buffer_pct,'fetch_missing':False}
@@ -44,6 +45,8 @@ def main():
                 result=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':pnl_enabled,'pnl_activation':args.pnl_activation,'pnl_profit_step':args.pnl_profit_step,'pnl_trail_step':args.pnl_trail_step})
                 variants[('on' if enabled else 'off')+suffix+('_pnl' if pnl_enabled else '')]=result
             variants[f"{'on' if enabled else 'off'}{suffix}_pnl_2000"]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':True,'pnl_activation':2000,'pnl_profit_step':500,'pnl_trail_step':500})
+            variants[f"{'on' if enabled else 'off'}{suffix}_pnl_2000_1000"]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':True,'pnl_activation':2000,'pnl_profit_step':1000,'pnl_trail_step':1000})
+            variants[f"{'on' if enabled else 'off'}{suffix}_pnl_1000_1000"]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':True,'pnl_activation':1000,'pnl_profit_step':1000,'pnl_trail_step':1000})
             variants[f"{'on' if enabled else 'off'}{suffix}_pnl_500"]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':True,'pnl_activation':500,'pnl_profit_step':500,'pnl_trail_step':500})
             variants[f"{'on' if enabled else 'off'}{suffix}_buffer_002"]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':False,'buffer_pct':0.02})
         for enabled in (False,True):
@@ -55,11 +58,27 @@ def main():
         if (ROOT/'data/tradingview_trades.csv').exists():
             variants['tradingview'+suffix]=calculate({**settings,'source':'tradingview','option_position':position})
             variants['tradingview'+suffix]['warning']=''
+    if args.reuse_existing:
+        for position in ('buy','sell'):
+            suffix='' if position=='buy' else '_sell'
+            for enabled in (False,True):
+                key=f"{'on' if enabled else 'off'}{suffix}_pnl_2000_1000"
+                if key not in variants:
+                    variants[key]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':True,'pnl_activation':2000,'pnl_profit_step':1000,'pnl_trail_step':1000})
     for position in ('buy','sell'):
         for enabled in (False,True):
             for pnl_enabled in (False,True):
                 key=f'risk_{position}_operator_{int(enabled)}_pnl_{int(pnl_enabled)}'
                 variants[key]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':pnl_enabled,'risk_management':True,'pnl_activation':args.pnl_activation,'pnl_profit_step':args.pnl_profit_step,'pnl_trail_step':args.pnl_trail_step})
+    saved_runs={}
+    for path in sorted((ROOT/'data'/'time_machine_saved_runs').glob('*.json')):
+        try:
+            result=json.loads(path.read_text())
+            if isinstance(result.get('settings'),dict) and isinstance(result.get('trades'),list):
+                saved_runs['local_'+path.stem]=result
+        except (OSError,ValueError,TypeError):
+            raise ValueError(f'Unable to read saved backtest {path.name}')
+    variants={**saved_runs,**variants}
     output=ROOT/'site-data'; output.mkdir(exist_ok=True)
     (output/'report.json').write_text(json.dumps({'variants':variants},ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n')
     keys=['trade_source','operator_mode','option_position','trail','risk_reward','buffer_pct','pnl_trail','risk_management','pnl_activation','pnl_profit_step','pnl_trail_step','entry_time','entry_candle','direction','expiry','option_type','entry_strike','option_entry','exit_time','exit_candle','exit_reason','option_exit','option_points','lot_size','reference_candle','signal_candle','index_entry','index_exit','risk_limit','status']
@@ -97,24 +116,21 @@ def main():
     template=template[:a]+'''let report=null;
 const parameters=[['savedReward','risk_reward'],['savedBuffer','buffer_pct'],['savedPnlActivation','pnl_activation'],['savedPnlProfitStep','pnl_profit_step'],['savedPnlTrailStep','pnl_trail_step']];
 async function run(){const btn=$('run');btn.disabled=true;status('Loading saved report…');try{
- if(!report){const response=await fetch('site-data/report.json');if(!response.ok)throw new Error('Saved report unavailable.');report=await response.json();const s=report.variants.off.settings;$('startDate').value=s.start_date;$('endDate').value=s.end_date;for(const [id,key] of parameters)$(id).value=s[key];}
+ if(!report){const response=await fetch('site-data/report.json');if(!response.ok)throw new Error('Saved report unavailable.');report=await response.json();const s=report.variants.off.settings;$('startDate').value=s.start_date;$('endDate').value=s.end_date<'2026-12-04'?s.end_date:'2026-12-04';for(const [id,key] of parameters)$(id).value=s[key];}
  const start=$('startDate').value,end=$('endDate').value;if(!start||!end||start>end)throw new Error('Choose a valid date range.');
- const selected=Object.values(report.variants).find(v=>{const s=v.settings;return s.source==='python'&&s.trail===$('savedTrail').checked&&s.operator===$('operator').checked&&s.option_position===$('optionPosition').value&&s.pnl_trail===$('pnlTrail').checked&&!!s.risk_management===$('riskManagement').checked&&parameters.every(([id,name])=>$(id).value!==''&&$(id).validity.valid&&Number($(id).value)===Number(s[name]))});if(!selected||start<selected.settings.start_date||end>selected.settings.end_date)throw new Error('Results for these settings or dates are not available. Please contact the admin to run the backtest locally and publish the report.');current=selected.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end);currentSettings={...selected.settings,start_date:start,end_date:end};comparisonResults.clear();for(const variant of Object.values(report.variants)){const vs=variant.settings;if(vs.source==='python')rememberResult({...vs,start_date:start,end_date:end},variant.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end));}page=1;$('download').disabled=false;draw();status(`Showing saved results. ${selected.incomplete_option_prices} trade(s) in this full report have incomplete prices.`+(selected.warning?' '+selected.warning:''),!!selected.warning);
+ const selected=Object.values(report.variants).find(v=>{const s=v.settings;return s.source==='python'&&start>=s.start_date&&end<=s.end_date&&s.trail===$('savedTrail').checked&&s.operator===$('operator').checked&&s.option_position===$('optionPosition').value&&s.pnl_trail===$('pnlTrail').checked&&!!s.risk_management===$('riskManagement').checked&&parameters.every(([id,name])=>!s.pnl_trail&&name.startsWith('pnl_')||($(id).value!==''&&$(id).validity.valid&&Number($(id).value)===Number(s[name])))});if(!selected)throw new Error('Results for these settings or dates are not available. Please contact the admin to run the backtest locally and publish the report.');current=selected.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end);currentSettings={...selected.settings,start_date:start,end_date:end};comparisonResults.clear();for(const variant of Object.values(report.variants)){const vs=variant.settings;if(vs.source==='python'&&start>=vs.start_date&&end<=vs.end_date)rememberResult({...vs,start_date:start,end_date:end},variant.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end));}page=1;$('download').disabled=false;draw();const incomplete=current.filter(r=>r.status!=='Complete').length;status(`Showing saved results. ${incomplete} trade(s) in the selected range have incomplete prices.`+(incomplete&&selected.warning?' '+selected.warning:''),!!incomplete);
  }catch(e){current=[];currentSettings={};page=1;$('download').disabled=true;draw();for(const id of ['trades','wins','losses','points','pnl'])$(id).textContent='—';body.rows[0].cells[0].textContent='Results are unavailable for this selection.';status(e.message||'Unable to load saved report.',true)}finally{btn.disabled=false}}
 '''+template[b:]
     template=replace_once(template,"run($('fetch').checked)","run()")
-    template=replace_once(template,"$('direction').addEventListener('change',", "$('optionPosition').addEventListener('change',run);$('direction').addEventListener('change',")
-    template=replace_once(template,"$('direction').addEventListener('change',", "$('savedTrail').addEventListener('change',run);$('direction').addEventListener('change',")
-    template=replace_once(template,"$('direction').addEventListener('change',", "$('operator').addEventListener('change',run);$('direction').addEventListener('change',")
-    template=replace_once(template,"$('direction').addEventListener('change',", "$('pnlTrail').addEventListener('change',run);$('direction').addEventListener('change',")
-    template=replace_once(template,"$('direction').addEventListener('change',", "$('riskManagement').addEventListener('change',run);$('direction').addEventListener('change',")
-    template=replace_once(template,"$('direction').addEventListener('change',", "for(const [id] of parameters)$(id).addEventListener('input',run);$('direction').addEventListener('change',")
     template=replace_once(template,'run(false);','run();')
     template=replace_once(template,'id="compareRun" hidden>Calculate comparisons', 'id="compareRun" hidden disabled>Calculate comparisons')
     template=replace_once(template,'Calculations use saved prices only; they do not fetch missing quotes. Run additional settings to add them to this session.', 'Showing published combinations only. Ask the admin to run and publish additional settings.')
     template=replace_once(template,'Comparison results are not available for this option position yet.', 'No published comparisons for this option position. Ask the admin to publish them.')
     template=replace_once(template,'</style>', '.settings input:disabled:not([type=checkbox]){background:#f4f8f8;color:#526b77;opacity:1;cursor:not-allowed}</style>')
     (ROOT/'index.html').write_text(template)
+    if args.index_only:
+        print('Built index.html and site-data from saved prices. No Opstra requests made.')
+        return
     # The public page can recalculate locally in the browser from these saved chains.
     strangle = calculate_strangle({})
     (output/'strangle.json').write_text(json.dumps(strangle,ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n')
