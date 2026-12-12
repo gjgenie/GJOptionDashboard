@@ -29,6 +29,7 @@ def main():
     p.add_argument('--fixed-target',action='store_true')
     p.add_argument('--reuse-existing',action='store_true',help='Preserve existing published combinations and add risk-management results')
     p.add_argument('--index-only',action='store_true',help='Leave the weekly strangle export unchanged')
+    p.add_argument('--refresh-incomplete-through',help='Recalculate saved combinations with incomplete trades on or before this date')
     args=p.parse_args()
     settings={'start_date':args.start_date,'end_date':args.end_date,'trail':not args.fixed_target,
               'risk_reward':args.risk_reward,'buffer_pct':args.buffer_pct,'fetch_missing':False}
@@ -70,6 +71,11 @@ def main():
             for pnl_enabled in (False,True):
                 key=f'risk_{position}_operator_{int(enabled)}_pnl_{int(pnl_enabled)}'
                 variants[key]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':pnl_enabled,'risk_management':True,'pnl_activation':args.pnl_activation,'pnl_profit_step':args.pnl_profit_step,'pnl_trail_step':args.pnl_trail_step})
+    if args.refresh_incomplete_through:
+        for key, result in list(variants.items()):
+            if any(row.get('entry_time','')[:10] <= args.refresh_incomplete_through and row.get('status') != 'Complete' for row in result['trades']):
+                print(f'Refreshing {key} using saved prices...',flush=True)
+                variants[key]=calculate({**result['settings'],'fetch_missing':False})
     saved_runs={}
     for path in sorted((ROOT/'data'/'time_machine_saved_runs').glob('*.json')):
         try:
@@ -104,9 +110,9 @@ def main():
 </div></div><div class="filter-group"><p class="filter-heading">Parameters</p><div class="value-grid">
 <label class="field" for="savedReward">Risk : reward<input id="savedReward" type="number" min="0" step="any" required></label>
 <label class="field" for="savedBuffer">Entry buffer (%)<input id="savedBuffer" type="number" min="0" step="any" required></label>
-<label class="field" for="savedPnlActivation">Activate at (₹)<input id="savedPnlActivation" type="number" min="0" step="any" required></label>
-<label class="field" for="savedPnlProfitStep">Profit increase (₹)<input id="savedPnlProfitStep" type="number" min="0" step="any" required></label>
-<label class="field" for="savedPnlTrailStep">Increase TSL by (₹)<input id="savedPnlTrailStep" type="number" min="0" step="any" required></label>
+<label class="field" for="savedPnlActivation">Activate at (₹)<input id="savedPnlActivation" type="number" min="500" step="500" required></label>
+<label class="field" for="savedPnlProfitStep">Profit increase (₹)<input id="savedPnlProfitStep" type="number" min="500" step="500" required></label>
+<label class="field" for="savedPnlTrailStep">Increase TSL by (₹)<input id="savedPnlTrailStep" type="number" min="500" step="500" required></label>
 </div></div>
 <button class="button" id="run" type="submit">Run backtest</button>
 <p class="status" id="status" role="status" aria-live="polite"></p>
