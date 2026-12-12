@@ -115,9 +115,9 @@ def main():
 </div></div><div class="filter-group"><p class="filter-heading">Parameters</p><div class="value-grid">
 <label class="field" for="savedReward">Risk : reward<input id="savedReward" type="number" min="0" step="any" required></label>
 <label class="field" for="savedBuffer">Entry buffer (%)<input id="savedBuffer" type="number" min="0" step="any" required></label>
-<label class="field" for="savedPnlActivation">Activate at (₹)<input id="savedPnlActivation" type="number" min="500" step="500" required></label>
-<label class="field" for="savedPnlProfitStep">Profit increase (₹)<input id="savedPnlProfitStep" type="number" min="500" step="500" required></label>
-<label class="field" for="savedPnlTrailStep">Increase TSL by (₹)<input id="savedPnlTrailStep" type="number" min="500" step="500" required></label>
+<label class="field" for="savedPnlActivation">Activate at (₹)<input id="savedPnlActivation" type="number" disabled min="500" step="500" required></label>
+<label class="field" for="savedPnlProfitStep">Profit increase (₹)<input id="savedPnlProfitStep" type="number" disabled min="500" step="500" required></label>
+<label class="field" for="savedPnlTrailStep">Increase TSL by (₹)<input id="savedPnlTrailStep" type="number" disabled min="500" step="500" required></label>
 </div></div>
 <button class="button" id="run" type="submit">Run backtest</button>
 <p class="status" id="status" role="status" aria-live="polite"></p>
@@ -134,6 +134,7 @@ async function run(){const btn=$('run');btn.disabled=true;status('Loading saved 
 '''+template[b:]
     template=replace_once(template,"run($('fetch').checked)","run()")
     template=replace_once(template,"fetch('site-data/report.json')",f"fetch('site-data/report.json?v={report_version}')")
+    template=replace_once(template,"['pnlActivation','pnlProfitStep','pnlTrailStep']","['savedPnlActivation','savedPnlProfitStep','savedPnlTrailStep']")
     template=replace_once(template,'run(false);','run();')
     template=replace_once(template,'id="compareRun" hidden>Calculate comparisons', 'id="compareRun" hidden disabled>Calculate comparisons')
     template=replace_once(template,'Calculations use saved prices only; they do not fetch missing quotes. Run additional settings to add them to this session.', 'Showing published combinations only. Ask the admin to run and publish additional settings.')
