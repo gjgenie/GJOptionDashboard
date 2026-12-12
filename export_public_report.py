@@ -4,6 +4,7 @@ This writes files only. Publishing them is a separate action.
 """
 import argparse
 import csv
+import hashlib
 import json
 from pathlib import Path
 from time_machine.service import calculate, ROOT
@@ -70,12 +71,8 @@ def main():
         for enabled in (False,True):
             for pnl_enabled in (False,True):
                 key=f'risk_{position}_operator_{int(enabled)}_pnl_{int(pnl_enabled)}'
-                variants[key]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':pnl_enabled,'risk_management':True,'pnl_activation':args.pnl_activation,'pnl_profit_step':args.pnl_profit_step,'pnl_trail_step':args.pnl_trail_step})
-    if args.refresh_incomplete_through:
-        for key, result in list(variants.items()):
-            if any(row.get('entry_time','')[:10] <= args.refresh_incomplete_through and row.get('status') != 'Complete' for row in result['trades']):
-                print(f'Refreshing {key} using saved prices...',flush=True)
-                variants[key]=calculate({**result['settings'],'fetch_missing':False})
+                if not args.reuse_existing or key not in variants:
+                    variants[key]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':pnl_enabled,'risk_management':True,'pnl_activation':args.pnl_activation,'pnl_profit_step':args.pnl_profit_step,'pnl_trail_step':args.pnl_trail_step})
     saved_runs={}
     for path in sorted((ROOT/'data'/'time_machine_saved_runs').glob('*.json')):
         try:
@@ -84,9 +81,17 @@ def main():
                 saved_runs['local_'+path.stem]=result
         except (OSError,ValueError,TypeError):
             raise ValueError(f'Unable to read saved backtest {path.name}')
-    variants={**saved_runs,**variants}
+    previous_local={key:value for key,value in variants.items() if key.startswith('local_')}
+    published={key:value for key,value in variants.items() if not key.startswith('local_')}
+    variants={**previous_local,**saved_runs,**published}
+    if args.refresh_incomplete_through:
+        for key, result in list(variants.items()):
+            if any(row.get('entry_time','')[:10] <= args.refresh_incomplete_through and row.get('status') != 'Complete' for row in result['trades']):
+                print(f'Refreshing {key} using saved prices...',flush=True)
+                variants[key]=calculate({**result['settings'],'fetch_missing':False})
     output=ROOT/'site-data'; output.mkdir(exist_ok=True)
     (output/'report.json').write_text(json.dumps({'variants':variants},ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n')
+    report_version=hashlib.sha256((output/'report.json').read_bytes()).hexdigest()[:16]
     keys=['trade_source','operator_mode','option_position','trail','risk_reward','buffer_pct','pnl_trail','risk_management','pnl_activation','pnl_profit_step','pnl_trail_step','entry_time','entry_candle','direction','expiry','option_type','entry_strike','option_entry','exit_time','exit_candle','exit_reason','option_exit','option_points','lot_size','reference_candle','signal_candle','index_entry','index_exit','risk_limit','status']
     with (output/'trades.csv').open('w',newline='',encoding='utf-8') as f:
         writer=csv.DictWriter(f,fieldnames=keys,extrasaction='ignore',lineterminator='\n');writer.writeheader()
@@ -128,6 +133,7 @@ async function run(){const btn=$('run');btn.disabled=true;status('Loading saved 
  }catch(e){current=[];currentSettings={};page=1;$('download').disabled=true;draw();for(const id of ['trades','wins','losses','points','pnl'])$(id).textContent='—';body.rows[0].cells[0].textContent='Results are unavailable for this selection.';status(e.message||'Unable to load saved report.',true)}finally{btn.disabled=false}}
 '''+template[b:]
     template=replace_once(template,"run($('fetch').checked)","run()")
+    template=replace_once(template,"fetch('site-data/report.json')",f"fetch('site-data/report.json?v={report_version}')")
     template=replace_once(template,'run(false);','run();')
     template=replace_once(template,'id="compareRun" hidden>Calculate comparisons', 'id="compareRun" hidden disabled>Calculate comparisons')
     template=replace_once(template,'Calculations use saved prices only; they do not fetch missing quotes. Run additional settings to add them to this session.', 'Showing published combinations only. Ask the admin to run and publish additional settings.')
