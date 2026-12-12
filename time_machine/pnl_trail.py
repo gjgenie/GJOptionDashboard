@@ -17,6 +17,7 @@ class PnlTrail:
         self.atm=atm; self.calendar=calendar; self.cache_path=Path(cache_path); self.position=position
         self.activation=activation; self.profit_step=profit_step; self.trail_step=trail_step; self.start=start; self.end=end; self.client=client
         self.cache=read_cache(self.cache_path); self.chains={}; self.requests=0; self.warning=''
+        self.enabled=True;self.risk_control=None
 
     def chain(self, dt, expiry):
         stamp=int(dt.timestamp()); key=(stamp,expiry)
@@ -92,18 +93,30 @@ class PnlTrail:
 
     def __call__(self,pos,bar,at_close):
         if not self.start<=pos['entry_time'].date()<=self.end:return None
-        if pos.get('_pnl_error'):return None
+        risk_active=self.risk_control is not None and self.risk_control.should_monitor(pos)
+        if not self.enabled and not risk_active:return None
+        if pos.get('_pnl_error') or (risk_active and pos.get('_risk_error')):return None
         if '_pnl' not in pos:
             error=self.initialize(pos)
-            if error:pos['_pnl_error']=error;return None
+            if error:
+                if self.enabled:pos['_pnl_error']=error
+                if risk_active:self.risk_control.missing(pos,error)
+                return None
         state=pos['_pnl']; close=bar.start+timedelta(minutes=5)
         times=[close] if at_close else [bar.start+timedelta(minutes=n) for n in range(1,5)]
         for moment in times:
             if moment<=pos['entry_time']:continue
             dt=moment.replace(tzinfo=TZ); value=self.quote(dt,state['expiry'],state['strike'],state['opt'])
             if value is None:
-                pos['_pnl_error']=f'Missing original-contract snapshot at {moment:%H:%M}';return None
+                message=f'Missing original-contract snapshot at {moment:%H:%M}'
+                if self.enabled:pos['_pnl_error']=message
+                if risk_active:self.risk_control.missing(pos,message)
+                return None
             pnl=(value-state['entry'] if self.position=='buy' else state['entry']-value)*state['lot']
+            if risk_active:
+                event=self.risk_control.observe(pos,moment,pnl)
+                if event:return event
+            if not self.enabled:continue
             if pnl>=self.activation:
                 locked=((pnl-self.activation)//self.profit_step)*self.trail_step
                 state['stop']=max(state['stop'],locked) if state['stop'] is not None else locked

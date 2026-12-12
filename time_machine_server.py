@@ -20,7 +20,7 @@ LOCK=threading.Lock()
 
 def prepared_backtest(payload):
     path=ROOT/'site-data/prepared-comparisons.json'
-    if not path.exists() or not isinstance(payload,dict):return None
+    if not path.exists() or not isinstance(payload,dict) or payload.get('risk_management',False):return None
     try:
         data=json.loads(path.read_text())
         start=payload.get('start_date');end=payload.get('end_date')

@@ -96,7 +96,7 @@ def operator_states(bars):
     return result
 
 
-def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False, pnl_exit=None):
+def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False, pnl_exit=None, risk_control=None):
     """Return index trades and cycle reference bars. Times are IST naive.
 
     Implements NIFTY's 33-bar cycle, monthly window anchor, breakout/retrace,
@@ -115,9 +115,11 @@ def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False, pnl_
     buy_high=sell_low=buy_retrace_high=sell_retrace_low=None
     buy_bar=sell_bar=None; ref_high=ref_low=None; ref_time=None
     prev_day=None
-    def close_trade(bar,reason,fill=None):
+    def close_trade(bar,reason,fill=None,event=None):
         nonlocal pos
         pos.update(exit_candle=bar.start,exit_time=bar.start+timedelta(minutes=5),index_exit=bar.close if fill is None else fill,exit_bar_close=bar.close,exit_reason=reason,exit_time_quality='5m bar-close proxy for intrabar target' if reason=='TP' else 'bar close')
+        if event: pos.update(event)
+        if risk_control: risk_control.trade_closed(pos)
         trades.append(pos);pos=None
     for i,b in enumerate(bars):
         if month != (b.start.year,b.start.month):
@@ -156,7 +158,7 @@ def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False, pnl_
         sell_ret=captured and allow and not sell_done and sell_retrace and sell_retrace_low is not None and sell_bar is not None and i>sell_bar and b.low<sell_retrace_low*(1-buffer_pct/100) and pos is None and not cycle
         # The original submits market orders on the confirmed bar, not stop orders.
         new_entry=False
-        if not locked and not cycle and not exit_bar and signal_session and pos is None:
+        if not locked and not cycle and not exit_bar and signal_session and pos is None and (risk_control is None or risk_control.can_enter(b.start.date())):
             if (buy_direct or buy_ret) and (not operator or operator_by_bar[i]=='Buy on Dip'):
                 trigger=(buy_high if buy_direct else buy_retrace_high)*(1+buffer_pct/100)
                 stop=min(low_swing,ref_low); risk=trigger-stop
@@ -177,8 +179,7 @@ def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False, pnl_
             if pnl_exit:
                 event=pnl_exit(pos,b,False)
                 if event:
-                    close_trade(b,'P&L TSL')
-                    trades[-1].update(event)
+                    close_trade(b,'P&L TSL',event=event)
             fill = fixed_target_fill(b, direction, pos['target']) if pos and not trail else None
             if fill is not None:
                 if direction=='BUY': buy_done=True
@@ -203,11 +204,12 @@ def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False, pnl_
         if cycle and not exit_bar:
             locked=False
             if pos:close_trade(b,'Cycle Reset')
+        if ref and risk_control:
+            risk_control.cycle_started(b.start.date(),ref_time)
         if pos and not new_entry and pnl_exit:
             event=pnl_exit(pos,b,True)
             if event:
-                close_trade(b,'P&L TSL')
-                trades[-1].update(event)
+                close_trade(b,'P&L TSL',event=event)
         # The monthly window updates the array after the cycle logic in Pine.
         if at_open and not window:
             day_high=b.high;day_low=b.low;hi_start=lo_start=i;hi_checked=lo_checked=False
