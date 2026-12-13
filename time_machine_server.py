@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from time_machine.service import calculate, ROOT
+from icecream.service import calculate as calculate_icecream
 from weekly_strangle.service import calculate as calculate_strangle
 from weekly_strangle.service import get_settings as validate_strangle
 from weekly_strangle.preview_job import JOB_DIR, write_job
@@ -71,6 +72,18 @@ def calculate_local_backtest(payload):
             return result
         return calculate(payload)
 
+def calculate_icecream_local(payload):
+    if not isinstance(payload,dict) or not payload.get('fetch_missing',False):return calculate_icecream(payload)
+    lock_path=ROOT/'checkpoints/history_collector.lock'
+    lock_path.parent.mkdir(parents=True,exist_ok=True)
+    with lock_path.open('a+') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            result=calculate_icecream({**payload,'fetch_missing':False})
+            result['warning']='Another price collection is running; showing saved prices. '
+            return result
+        return calculate_icecream(payload)
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, body, content_type):
         self.send_response(status); self.send_header('Content-Type',content_type)
@@ -78,6 +91,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(body)
     def do_GET(self):
         parsed=urlparse(self.path);path=parsed.path
+        if path == '/api/icecream-comparisons':
+            prepared=ROOT/'data/icecream_comparisons.json'
+            if not prepared.exists():self.send(404,b'{"error":"No prepared comparisons yet"}','application/json');return
+            self.send(200,prepared.read_bytes(),'application/json');return
         if path == '/api/prepared-comparisons':
             prepared=ROOT/'site-data/prepared-comparisons.json'
             if not prepared.exists():self.send(404,b'{"error":"No prepared comparisons yet"}','application/json');return
@@ -90,13 +107,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200,job_path.read_bytes(),'application/json');return
         if path == '/static/gj-logo.png':
             self.send(200,(ROOT/'static/gj-logo.png').read_bytes(),'image/png');return
+        if path == '/icecream.html':
+            self.send(200,(ROOT/'icecream/index.html').read_bytes(),'text/html; charset=utf-8');return
         if path == '/weekly-strangle.html':
             self.send(200,(ROOT/'weekly_strangle/index.html').read_bytes(),'text/html; charset=utf-8');return
         if path not in ('/', '/index.html'):
             self.send(404,b'Not found','text/plain');return
         self.send(200,(ROOT/'time_machine/index.html').read_bytes(),'text/html; charset=utf-8')
     def do_POST(self):
-        if self.path not in ('/api/backtest','/api/strangle','/api/strangle-job'): self.send(404,b'Not found','text/plain');return
+        if self.path not in ('/api/backtest','/api/strangle','/api/strangle-job','/api/icecream'): self.send(404,b'Not found','text/plain');return
         origin=self.headers.get('Origin','')
         if origin and origin != f'http://127.0.0.1:{self.server.server_port}':
             self.send(403,b'Forbidden','text/plain');return
@@ -118,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
                     subprocess.Popen([sys.executable,'-u',str(ROOT/'weekly_strangle/preview_job.py'),job_id],cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
                 self.send(202,json.dumps({'id':job_id}).encode(),'application/json');return
             with LOCK:
-                result=(calculate_strangle(payload) if self.path=='/api/strangle' else calculate_local_backtest(payload))
+                result=(calculate_strangle(payload) if self.path=='/api/strangle' else calculate_icecream_local(payload) if self.path=='/api/icecream' else calculate_local_backtest(payload))
                 if self.path=='/api/backtest':save_local_backtest(result)
             self.send(200,json.dumps(result,allow_nan=False).encode(),'application/json')
         except (ValueError,KeyError,TypeError,json.JSONDecodeError) as e:
