@@ -9,12 +9,14 @@ def main():
     source=ROOT/'data/icecream_comparisons.json'
     payload=source.read_bytes()
     data=json.loads(payload)
-    if data.get('version')!=3 or data.get('completed')!=24 or data.get('total')!=24 or len(data.get('variants',[]))!=24:
-        raise ValueError('Expected 24 completed Ice Cream comparisons using the 15:10 exit and same-candle reporting')
+    if data.get('version')!=4 or data.get('completed')!=24 or data.get('total')!=24 or len(data.get('variants',[]))!=24:
+        raise ValueError('Expected 24 completed Ice Cream comparisons using the 15:00 entry cutoff, 15:10 exit and same-candle reporting')
     for variant in data['variants']:
         for row in variant['trades']:
             if row.get('entry_candle')==row.get('exit_candle') and row.get('status')=='Complete':
                 raise ValueError('Same-candle results must be marked unverified')
+            if row.get('entry_candle','')[11:16]>='15:00':
+                raise ValueError('Entry at or after the 15:00 cutoff found')
             if row.get('exit_reason')=='15:15 exit':
                 raise ValueError('Outdated 15:15 exit found')
     output=ROOT/'site-data/icecream-comparisons.json'

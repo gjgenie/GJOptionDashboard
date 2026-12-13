@@ -92,6 +92,8 @@ def run(bars, max_trades=20, buffer=2, stop=20, target=40):
         if close_at.time()>=time(15,10):
             pending.clear()
             if position:leave(bar.close,'15:10 exit')
+        elif close_at.time()>=time(15,0):
+            pending.clear()
         elif close_at.time()>=time(9,30) and count<max_trades and not position and not exited and ao is not None and prev_ao is not None and cmf is not None and prev_cmf is not None:
             if ao>0 and ao>prev_ao and cmf>0 and cmf>prev_cmf:
                 price=tick(bar.high+buffer)

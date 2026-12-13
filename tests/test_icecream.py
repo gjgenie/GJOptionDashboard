@@ -57,3 +57,11 @@ def test_same_candle_snapshot_is_not_a_verified_zero_profit():
     assert rows[0]['status']=='Same-candle option P&L unverified'
     assert rows[0]['option_exit']==rows[0]['option_points']==''
     assert rows[1]['status']=='Complete' and rows[1]['option_points']=='-4.15'
+
+
+def test_pending_breakout_is_cancelled_at_1500():
+    start=datetime(2026,11,2,11,55)
+    bars=[Bar(start+timedelta(minutes=5*i),100+i,102+i,99+i,101.5+i,100+i) for i in range(37)]
+    bars.extend([Bar(datetime(2026,11,2,15,0),300,302,299,301.5,200),
+                 Bar(datetime(2026,11,2,15,5),300,302,299,301.5,200)])
+    assert run(bars,20,100,1000,1000)==[]
