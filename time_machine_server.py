@@ -36,16 +36,16 @@ def save_local_backtest(result):
 
 def prepared_backtest(payload):
     path=ROOT/'site-data/prepared-comparisons.json'
-    if not path.exists() or not isinstance(payload,dict) or payload.get('risk_management',False):return None
+    if not path.exists() or not isinstance(payload,dict):return None
     try:
         data=json.loads(path.read_text())
         start=payload.get('start_date');end=payload.get('end_date')
         if not start or not end or start>end or start<data['start_date'] or end>data['end_date']:return None
         defaults={'source':'python','option_position':'buy','trail':True,'operator':False,'risk_reward':6,
-                  'buffer_pct':0.01,'pnl_trail':False,'pnl_activation':1000,'pnl_profit_step':500,'pnl_trail_step':500}
+                  'buffer_pct':0.01,'pnl_trail':False,'risk_management':False,'pnl_activation':1000,'pnl_profit_step':500,'pnl_trail_step':500}
         for variant in data['variants']:
             settings=variant['settings']
-            if not all(payload.get(key,default)==settings.get(key) for key,default in defaults.items()):continue
+            if not all(payload.get(key,default)==settings.get(key,default if key=='risk_management' else None) for key,default in defaults.items()):continue
             result=dict(variant);result['settings']={**settings,'start_date':start,'end_date':end}
             result['trades']=[row for row in variant['trades'] if start<=row['entry_time'][:10]<=end]
             result['complete_option_prices']=sum(row['status']=='Complete' for row in result['trades'])
