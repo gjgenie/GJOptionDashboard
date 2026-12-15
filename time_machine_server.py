@@ -72,7 +72,29 @@ def calculate_local_backtest(payload):
             return result
         return calculate(payload)
 
+def prepared_icecream_backtest(payload):
+    """Use saved scenarios for matching settings and dates, without changing prices."""
+    path=ROOT/'data/icecream_comparisons.json'
+    if not isinstance(payload,dict) or not path.exists():return None
+    try:
+        data=json.loads(path.read_text());start=payload.get('start_date');end=payload.get('end_date')
+        if not start or not end or start>end:return None
+        defaults={'max_trades':20,'buffer':2,'stop':80,'target':80,'option_position':'buy'}
+        for variant in data['variants']:
+            settings=variant['settings']
+            if not (settings['start_date']<=start<=end<=settings['end_date']):continue
+            if not all(payload.get(k,default)==settings.get(k) for k,default in defaults.items()):continue
+            result=dict(variant);result['settings']={**settings,'start_date':start,'end_date':end}
+            result['trades']=[row for row in variant['trades'] if start<=row['entry_time'][:10]<=end]
+            result['incomplete_option_prices']=sum(row.get('snapshot_status',row['status'])!='Complete' for row in result['trades'])
+            result['additional_opstra_requests']=0
+            return result
+    except (OSError,ValueError,KeyError,TypeError):return None
+    return None
+
 def calculate_icecream_local(payload):
+    cached=prepared_icecream_backtest(payload)
+    if cached is not None and (not payload.get('fetch_missing',False) or not cached['incomplete_option_prices']):return cached
     if not isinstance(payload,dict) or not payload.get('fetch_missing',False):return calculate_icecream(payload)
     lock_path=ROOT/'checkpoints/history_collector.lock'
     lock_path.parent.mkdir(parents=True,exist_ok=True)

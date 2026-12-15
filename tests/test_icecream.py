@@ -49,14 +49,18 @@ def test_forced_exit_at_1510_and_no_late_entries():
     assert all(t['exit_time'].strftime('%H:%M')=='15:10' and t['exit_reason']=='15:10 exit' for t in trades)
 
 
-def test_same_candle_snapshot_is_not_a_verified_zero_profit():
-    from icecream.service import mark_same_candle_unverified
+def test_same_candle_zero_is_explicitly_assumed_without_fabricating_exit():
+    from icecream.service import apply_same_candle_assumptions
     rows=[{'entry_candle':'2026-11-03 09:30:00','exit_candle':'2026-11-03 09:30:00','option_entry':'74.15','option_exit':'74.15','option_points':'0','status':'Complete'},
-          {'entry_candle':'2026-11-03 09:30:00','exit_candle':'2026-11-03 09:35:00','option_exit':'70','option_points':'-4.15','status':'Complete'}]
-    mark_same_candle_unverified(rows)
-    assert rows[0]['status']=='Same-candle option P&L unverified'
-    assert rows[0]['option_exit']==rows[0]['option_points']==''
+          {'entry_candle':'2026-11-03 09:30:00','exit_candle':'2026-11-03 09:35:00','option_exit':'70','option_points':'-4.15','status':'Complete'},
+          {'entry_candle':'2026-11-08 14:35:00','exit_candle':'2026-11-08 14:35:00','status':'Entry snapshot unavailable'}]
+    apply_same_candle_assumptions(rows)
+    assert rows[0]['status']=='Same-candle ₹0 assumed' and rows[0]['pnl_approximate']
+    assert rows[0]['option_exit']=='' and rows[0]['option_points']=='0'
     assert rows[1]['status']=='Complete' and rows[1]['option_points']=='-4.15'
+    assert rows[2]['option_points']=='0' and rows[2]['snapshot_status']=='Entry snapshot unavailable'
+    apply_same_candle_assumptions(rows)
+    assert rows[2]['status']=='Same-candle ₹0 assumed: Entry snapshot unavailable'
 
 
 def test_pending_breakout_is_cancelled_at_1500():
@@ -65,3 +69,34 @@ def test_pending_breakout_is_cancelled_at_1500():
     bars.extend([Bar(datetime(2026,11,2,15,0),300,302,299,301.5,200),
                  Bar(datetime(2026,11,2,15,5),300,302,299,301.5,200)])
     assert run(bars,20,100,1000,1000)==[]
+
+
+def test_icecream_defaults_cover_october_with_prior_warmup(tmp_path,monkeypatch):
+    import icecream.service as service
+    source=tmp_path/'data/index_source';source.mkdir(parents=True)
+    (source/'NIFTY50_1min_2025-12.csv').touch()
+    for month in range(1,13):
+        (source/f'NIFTY50_1min_2026-{month:02}.csv').touch()
+    loaded=[]
+    monkeypatch.setattr(service,'ROOT',tmp_path)
+    monkeypatch.setattr(service,'load_bars',lambda paths:loaded.extend(p.name for p in paths) or [])
+    monkeypatch.setattr(service,'run',lambda *args:[])
+    monkeypatch.setattr(service,'enrich',lambda *args,**kwargs:([],0))
+    result=service.calculate({'fetch_missing':False})
+    assert result['settings']['start_date']=='2026-01-01'
+    assert (result['settings']['stop'],result['settings']['target'])==(80,80)
+    assert loaded[0]=='NIFTY50_1min_2025-12.csv' and len(loaded)==13
+
+
+def test_icecream_prepared_result_filters_dates_and_flags_missing(tmp_path,monkeypatch):
+    import json
+    import time_machine_server as server
+    monkeypatch.setattr(server,'ROOT',tmp_path)
+    (tmp_path/'data').mkdir()
+    settings={'start_date':'2026-01-01','end_date':'2026-12-11','max_trades':20,'buffer':2,'stop':80,'target':40,'option_position':'sell'}
+    trades=[{'entry_time':'2026-01-10 10:00:00','status':'Complete'}, {'entry_time':'2026-10-15 10:00:00','status':'Same-candle ₹0 assumed','snapshot_status':'Complete'}, {'entry_time':'2026-11-08 14:40:00','status':'Same-candle ₹0 assumed: Entry snapshot unavailable','snapshot_status':'Entry snapshot unavailable'}]
+    (tmp_path/'data/icecream_comparisons.json').write_text(json.dumps({'variants':[{'settings':settings,'trades':trades}]}))
+    result=server.prepared_icecream_backtest({**settings,'start_date':'2026-10-01'})
+    assert len(result['trades'])==2 and result['incomplete_option_prices']==1
+    assert result['additional_opstra_requests']==0
+    assert server.prepared_icecream_backtest({**settings,'stop':20}) is None

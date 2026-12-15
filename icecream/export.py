@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+from icecream.prepare import VERSION, jobs_for
 
 ROOT=Path(__file__).resolve().parent.parent
 
@@ -9,12 +10,13 @@ def main():
     source=ROOT/'data/icecream_comparisons.json'
     payload=source.read_bytes()
     data=json.loads(payload)
-    if data.get('version')!=4 or data.get('completed')!=24 or data.get('total')!=24 or len(data.get('variants',[]))!=24:
-        raise ValueError('Expected 24 completed Ice Cream comparisons using the 15:00 entry cutoff, 15:10 exit and same-candle reporting')
+    expected=len(jobs_for('2026-01-01','2026-12-11'))
+    if data.get('version')!=VERSION or data.get('completed')!=expected or data.get('total')!=expected or len(data.get('variants',[]))!=expected:
+        raise ValueError('Expected all completed Ice Cream comparisons using the 15:00 entry cutoff, 15:10 exit and same-candle assumptions')
     for variant in data['variants']:
         for row in variant['trades']:
-            if row.get('entry_candle')==row.get('exit_candle') and row.get('status')=='Complete':
-                raise ValueError('Same-candle results must be marked unverified')
+            if row.get('entry_candle')==row.get('exit_candle') and (row.get('pnl_approximate') is not True or row.get('option_points')!='0' or row.get('option_exit') not in ('',None)):
+                raise ValueError('Same-candle zero must be explicitly marked approximate without fabricating an exit premium')
             if row.get('entry_candle','')[11:16]>='15:00':
                 raise ValueError('Entry at or after the 15:00 cutoff found')
             if row.get('exit_reason')=='15:15 exit':
