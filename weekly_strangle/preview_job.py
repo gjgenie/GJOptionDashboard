@@ -14,7 +14,7 @@ sys.path.insert(0,str(ROOT))
 from csv_manager import extract
 from opstra_client import Client, StopCollection
 from weekly_strangle.collect_monitor import option_prices, save_atomic
-from weekly_strangle.service import ENTRY_DAYS, TZ, calculate, chain_path, entry_from_chain, get_settings, monitoring_minute, trigger, review_end
+from weekly_strangle.service import ENTRY_DAYS, TZ, calculate, chain_path, entry_from_chain, get_settings, monitoring_minute, trigger, review_end, review_entries, entry_expiry, closed_days
 
 JOB_DIR=ROOT/'checkpoints'/'strangle_preview_jobs'
 
@@ -58,8 +58,10 @@ def collect(params, root, client, progress, until=None):
                 except (ValueError,TypeError,KeyError):pass
             if payload is None:counters['unavailable']+=1
         return payload
-    for day in reversed(ENTRY_DAYS):
-        expiry=day+timedelta(days=7*int(settings['expiry_offset']))
+    days=review_entries(params) if params.get('review_period') == 'oct_nov' else ENTRY_DAYS
+    closed=closed_days(root)
+    for day in reversed(days):
+        expiry=entry_expiry(day,settings['expiry_offset'],params.get('review_period','december'))
         moment=datetime.combine(day,settings['entry_time'],TZ)
         if moment>until:continue
         payload=obtain(moment,expiry)
@@ -68,7 +70,7 @@ def collect(params, root, client, progress, until=None):
         entry=entry_from_chain(payload,settings['lots'])
         current=moment
         while current<=until and current.date()<=expiry:
-            if monitoring_minute(current):
+            if monitoring_minute(current) and current.date().isoformat() not in closed:
                 snapshot=payload if current==moment else obtain(current,expiry,entry)
                 prices=option_prices(snapshot,entry)
                 if prices is not None:

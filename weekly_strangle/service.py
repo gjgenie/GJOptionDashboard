@@ -1,5 +1,6 @@
 """Historical weekly short-strangle preview. Never sends orders or fetches quotes."""
 import json
+import csv
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -7,7 +8,24 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 TZ = ZoneInfo('Asia/Kolkata')
-ENTRY_DAYS = (date(2026, 12, 1), date(2026, 12, 8))
+ENTRY_DAYS = (date(2026, 12, 1), date(2026, 12, 8), date(2026, 12, 15))
+OCT_NOV_EXPIRIES = tuple(date.fromisoformat(day) for day in (
+    '2026-10-06','2026-10-13','2026-10-19','2026-10-27',
+    '2026-11-03','2026-11-09','2026-11-17','2026-11-23',
+    '2026-12-01','2026-12-08','2026-12-15','2026-12-22'))
+
+def review_entries(params):
+    period = params.get('review_period', 'december')
+    if period == 'oct_nov':
+        return OCT_NOV_EXPIRIES[:8]
+    if period == 'december':
+        return ENTRY_DAYS
+    raise ValueError('Choose a valid review period')
+
+def entry_expiry(day, offset, period):
+    if period == 'oct_nov':
+        return OCT_NOV_EXPIRIES[OCT_NOV_EXPIRIES.index(day) + int(offset)]
+    return day + timedelta(days=7*int(offset))
 def review_end(now=None):
     """Last completed monitoring minute, capped at 15:15 IST on weekdays."""
     now = (now or datetime.now(TZ)).astimezone(TZ).replace(second=0, microsecond=0)
@@ -22,6 +40,14 @@ def review_end(now=None):
 def monitoring_minute(at):
     """Ignore 09:15; review regular weekdays from 09:16 through 15:15 IST."""
     return at.weekday() < 5 and time(9, 16) <= at.time() <= time(15, 15)
+
+def closed_days(root=ROOT):
+    path = root/'calendar_backtest.csv'
+    if not path.exists(): return set()
+    with path.open(newline='') as f:
+        rows = csv.reader(f)
+        next(rows, None)
+        return {row[0] for row in rows if len(row)>1 and row[1]=='CLOSED'}
 
 
 def num(value):
@@ -46,7 +72,7 @@ def get_settings(params):
     if result['lots'] != int(result['lots']) or not 1 <= result['lots'] <= 100:
         raise ValueError('Lots must be a whole number between 1 and 100')
     if result['expiry_offset'] != int(result['expiry_offset']) or not 1 <= result['expiry_offset'] <= 2:
-        raise ValueError('Only the next two verified December 2026 expiries are available')
+        raise ValueError('Only the next two supported expiries are available')
     if result['sl_before'] >= 0 or result['sl_after'] >= 0 or result['target_before'] <= 0 or result['target_after'] <= 0:
         raise ValueError('Stop losses must be negative and targets must be positive')
     try:
@@ -116,8 +142,9 @@ def monitor(entry, moment, expiry, settings, root=ROOT, until=None):
     observed = 0
     first_candidate = None
     last = None
+    closed = closed_days(root)
     while current <= until and current.date() <= expiry:
-        if monitoring_minute(current):
+        if monitoring_minute(current) and current.date().isoformat() not in closed:
             path = chain_path(current, expiry, root)
             try:
                 payload = json.loads(path.read_text())
@@ -145,9 +172,9 @@ def monitor(entry, moment, expiry, settings, root=ROOT, until=None):
 def calculate(params, root=ROOT):
     settings = get_settings(params)
     result = []
-    for day in ENTRY_DAYS:
+    for day in review_entries(params):
         # The requested entry dates are verified Tuesday expiries. Offset excludes current expiry.
-        expiry = day + timedelta(days=7*int(settings['expiry_offset']))
+        expiry = entry_expiry(day, settings['expiry_offset'], params.get('review_period', 'december'))
         moment = datetime.combine(day, settings['entry_time'], TZ)
         trade = {'entry_date':str(day),'entry_time':moment.strftime('%H:%M IST'),'expiry':str(expiry),
                  'status':'Entry data unavailable','detail':f"The exact {moment:%H:%M} chain for the selected expiry is not saved.",

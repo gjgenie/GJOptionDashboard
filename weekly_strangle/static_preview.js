@@ -3,7 +3,7 @@ function calculateSaved(settings, bundle) {
   const symbol = String(settings.underlying || '').trim().toUpperCase();
   if (symbol !== 'NIFTY') throw Error('Only NIFTY snapshots are available. Contact the admin for another underlying.');
   if (!Number.isInteger(settings.lots) || settings.lots < 1 || settings.lots > 100) throw Error('Lots must be a whole number between 1 and 100.');
-  if (![1, 2].includes(settings.expiry_offset)) throw Error('Only the next two December 2026 expiries are available.');
+  if (![1, 2].includes(settings.expiry_offset)) throw Error('Only the next two supported expiries are available.');
   for (const key of ['sl_before', 'target_before', 'sl_after', 'target_after']) {
     if (!Number.isFinite(settings[key]) || Math.abs(settings[key]) > 1000000000) throw Error('Invalid stop loss or target.');
   }
@@ -16,10 +16,10 @@ function calculateSaved(settings, bundle) {
   const stamp = (day, clock) => Date.parse(`${day}T${clock}:00+05:30`) / 1000;
   const end = Date.parse(bundle.review_until) / 1000;
   if (!Number.isFinite(end)) throw Error('The published review cutoff is unavailable. Please contact the admin.');
-  const entries = ['2026-12-01', '2026-12-08'].map(day => {
-    const expiryDate = new Date(`${day}T00:00:00Z`);
-    expiryDate.setUTCDate(expiryDate.getUTCDate() + 7 * settings.expiry_offset);
-    const expiry = expiryDate.toISOString().slice(0, 10);
+  const calendar = ['2026-10-06','2026-10-13','2026-10-19','2026-10-27','2026-11-03','2026-11-09','2026-11-17','2026-11-23','2026-12-01','2026-12-08','2026-12-15','2026-12-22','2026-12-29'];
+  const days = settings.review_period === 'oct_nov' ? calendar.slice(0,8) : ['2026-12-01','2026-12-08','2026-12-15'];
+  const entries = days.map(day => {
+    const expiry = calendar[calendar.indexOf(day) + settings.expiry_offset];
     const start = stamp(day, settings.entry_time);
     const trade = {entry_date:day, entry_time:settings.entry_time+' IST', expiry, status:'Entry data unavailable', result:null,
       detail:`The exact ${settings.entry_time} chain for the selected expiry is not published. Ask the admin to fetch it locally and update the report.`};
@@ -51,7 +51,7 @@ function calculateSaved(settings, bundle) {
       let missing=0, observed=0, last=null, exit=null;
       for (let ts=start; ts<=end && istParts(ts).slice(0,10)<=expiry; ts+=60) {
         const iso=istParts(ts), clock=iso.slice(11,16), dow=new Date((ts+19800)*1000).getUTCDay();
-        if (dow===0 || dow===6 || clock<'09:16' || clock>'15:15') continue;
+        if (dow===0 || dow===6 || (bundle.closed_days||[]).includes(iso.slice(0,10)) || clock<'09:16' || clock>'15:15') continue;
         const snapshot=chains[`${ts}_${expiry}`];
         const savedRows = new Map(snapshot ? snapshot[2].map(r => [number(r[0]),r]) : []);
         const ce = number(savedRows.get(ceStrike)?.[1]), pe = number(savedRows.get(peStrike)?.[2]);
@@ -76,7 +76,7 @@ function calculateSaved(settings, bundle) {
 if (typeof module !== 'undefined' && module.exports) module.exports = {calculateSaved};
 if (typeof document !== 'undefined') {
   let publishedSnapshots;
-  function getInputs(){return {...Object.fromEntries(fields.map(id=>[id,Number($(id).value)])),entry_time:$('entry_time').value,underlying:$('underlying').value};}
+  function getInputs(){return {...Object.fromEntries(fields.map(id=>[id,Number($(id).value)])),entry_time:$('entry_time').value,underlying:$('underlying').value,review_period:$('review_period').value};}
   async function run(){
     $('run').disabled=true; $('status').classList.remove('error'); $('status').textContent='Loading published snapshots…';
     try {

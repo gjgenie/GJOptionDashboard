@@ -30,8 +30,17 @@ def test_thresholds_change_at_three_without_resetting_profit():
 
 def test_unavailable_chains_do_not_create_hypothetical_trades(tmp_path):
     result=calculate({},root=tmp_path)
-    assert [t['expiry'] for t in result['entries']]==['2026-12-15','2026-12-22']
+    assert [t['expiry'] for t in result['entries']]==['2026-12-15','2026-12-22','2026-12-29']
     assert all(t['status']=='Entry data unavailable' and t['result'] is None for t in result['entries'])
+
+def test_october_november_uses_holiday_adjusted_expiries(tmp_path):
+    result=calculate({'review_period':'oct_nov'},root=tmp_path)
+    assert [(t['entry_date'],t['expiry']) for t in result['entries']]==[
+        ('2026-10-06','2026-10-19'),('2026-10-13','2026-10-27'),
+        ('2026-10-19','2026-11-03'),('2026-10-27','2026-11-09'),
+        ('2026-11-03','2026-11-17'),('2026-11-09','2026-11-23'),
+        ('2026-11-17','2026-12-01'),('2026-11-23','2026-12-08')]
+    assert all(t['status']=='Entry data unavailable' for t in result['entries'])
 
 
 def test_invalid_thresholds_and_unverified_expiries_are_rejected():
