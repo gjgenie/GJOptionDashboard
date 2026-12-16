@@ -30,9 +30,12 @@ def main():
     p.add_argument('--fixed-target',action='store_true')
     p.add_argument('--reuse-existing',action='store_true',help='Preserve existing published combinations and add risk-management results')
     p.add_argument('--index-only',action='store_true',help='Leave the weekly strangle export unchanged')
+    p.add_argument('--hedge-december',action='store_true',help='Preserve published results and add the December 1–12 hedge trial')
     p.add_argument('--prepared',action='store_true',help='Publish completed prepared comparisons for the requested date range')
     p.add_argument('--refresh-incomplete-through',help='Recalculate saved combinations with incomplete trades on or before this date')
     args=p.parse_args()
+    if args.hedge_december and not (args.reuse_existing and args.index_only):
+        p.error('--hedge-december requires --reuse-existing and --index-only')
     settings={'start_date':args.start_date,'end_date':args.end_date,'trail':not args.fixed_target,
               'risk_reward':args.risk_reward,'buffer_pct':args.buffer_pct,'fetch_missing':False}
     variants={}
@@ -69,14 +72,14 @@ def main():
         if (ROOT/'data/tradingview_trades.csv').exists():
             variants['tradingview'+suffix]=calculate({**settings,'source':'tradingview','option_position':position})
             variants['tradingview'+suffix]['warning']=''
-    if args.reuse_existing:
+    if args.reuse_existing and not args.hedge_december:
         for position in ('buy','sell'):
             suffix='' if position=='buy' else '_sell'
             for enabled in (False,True):
                 key=f"{'on' if enabled else 'off'}{suffix}_pnl_2000_1000"
                 if key not in variants:
                     variants[key]=calculate({**settings,'operator':enabled,'option_position':position,'pnl_trail':True,'pnl_activation':2000,'pnl_profit_step':1000,'pnl_trail_step':1000})
-    for position in (() if args.prepared else ('buy','sell')):
+    for position in (() if args.prepared or args.hedge_december else ('buy','sell')):
         for enabled in (False,True):
             for pnl_enabled in (False,True):
                 key=f'risk_{position}_operator_{int(enabled)}_pnl_{int(pnl_enabled)}'
@@ -87,12 +90,16 @@ def main():
         try:
             result=json.loads(path.read_text())
             if isinstance(result.get('settings'),dict) and isinstance(result.get('trades'),list):
+                if args.hedge_december:continue
                 saved_runs['local_'+path.stem]=result
         except (OSError,ValueError,TypeError):
             raise ValueError(f'Unable to read saved backtest {path.name}')
     previous_local={key:value for key,value in variants.items() if key.startswith('local_')}
     published={key:value for key,value in variants.items() if not key.startswith('local_')}
     variants={**published,**previous_local,**saved_runs} if args.prepared else {**previous_local,**saved_runs,**published}
+    if args.hedge_december:
+        variants['hedge_december']=calculate({'option_position':'hedge','hedge_pct':20,
+            'start_date':'2026-12-01','end_date':'2026-12-12','fetch_missing':False})
     if args.refresh_incomplete_through:
         for key, result in list(variants.items()):
             if any(row.get('entry_time','')[:10] <= args.refresh_incomplete_through and row.get('status') != 'Complete' for row in result['trades']):
@@ -101,20 +108,23 @@ def main():
     output=ROOT/'site-data'; output.mkdir(exist_ok=True)
     (output/'report.json').write_text(json.dumps({'variants':variants},ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n')
     report_version=hashlib.sha256((output/'report.json').read_bytes()).hexdigest()[:16]
-    keys=['trade_source','operator_mode','option_position','trail','risk_reward','buffer_pct','pnl_trail','risk_management','pnl_activation','pnl_profit_step','pnl_trail_step','entry_time','entry_candle','direction','expiry','option_type','entry_strike','option_entry','exit_time','exit_candle','exit_reason','option_exit','option_points','lot_size','reference_candle','signal_candle','index_entry','index_exit','risk_limit','status']
-    with (output/'trades.csv').open('w',newline='',encoding='utf-8') as f:
+    keys=['trade_source','operator_mode','option_position','trail','risk_reward','buffer_pct','pnl_trail','risk_management','pnl_activation','pnl_profit_step','pnl_trail_step','entry_time','entry_candle','direction','expiry','option_type','entry_strike','option_entry','exit_time','exit_candle','exit_reason','option_exit','option_points','lot_size','reference_candle','signal_candle','index_entry','index_exit','risk_limit','short_entry','short_exit','short_points','hedge_strike','hedge_entry','hedge_exit','hedge_points','hedge_target','hedge_pct','hedge_actual_pct','status']
+    csv_name='hedge-december.csv' if args.hedge_december else 'trades.csv'
+    with (output/csv_name).open('w',newline='',encoding='utf-8') as f:
         writer=csv.DictWriter(f,fieldnames=keys,extrasaction='ignore',lineterminator='\n');writer.writeheader()
         for mode, report in variants.items():
+            if args.hedge_december and mode!='hedge_december':continue
             imported=mode.startswith('tradingview')
             writer.writerows({'trade_source':'tradingview' if imported else 'python','operator_mode':'' if imported else ('on' if report['settings']['operator'] else 'off'),**{k:report['settings'].get(k,'') for k in ('trail','risk_reward','buffer_pct','pnl_trail','risk_management','pnl_activation','pnl_profit_step','pnl_trail_step')},**row} for row in report['trades'])
     template=(ROOT/'time_machine/index.html').read_text()
     template=replace_once(template,'<title>GJ Index Time Machine</title>','<title>GJ Index Time Machine · Saved report</title>')
-    template=replace_once(template,'NIFTY option backtest · 5-minute index candles · Through 4 December 2026','Saved NIFTY option backtest · 5-minute index candles')
+    template=replace_once(template,'NIFTY option backtest · 5-minute index candles · Saved historical snapshots','Saved NIFTY option backtest · 5-minute index candles')
     start=template.index('<div class="layout"><aside')
     end=template.index('<section class="panel"><nav class="report-tabs"',start)
     template=template[:start]+'''<div class="layout"><aside class="panel settings"><h2>Report filters</h2><form id="settings">
 <input id="tradeSource" type="hidden" value="python">
-<div class="filter-group"><p class="filter-heading">Trade setup</p><label class="field" for="optionPosition">Option<select id="optionPosition"><option value="buy">Buying</option><option value="sell">Selling</option></select></label>
+<div class="filter-group"><p class="filter-heading">Trade setup</p><label class="field" for="optionPosition">Option<select id="optionPosition"><option value="buy">Buying</option><option value="sell">Selling</option><option value="hedge">Hedging</option></select></label>
+<div id="hedgeSettings" hidden><label class="field" for="hedgePct" style="margin-top:13px">Hedge premium (%)<input id="hedgePct" type="number" value="20" min="0.1" max="99.9" step="0.1" required></label><span class="hint">Published trial: 1–12 December 2026, 20% hedge, index TSL on, Operator Mode off. Both legs use the same expiry and close together. 12 December is Saturday.</span></div>
 <div class="date-row"><label class="field" for="startDate">From<input id="startDate" type="date" required></label><label class="field" for="endDate">To<input id="endDate" type="date" required></label></div>
 </div><div class="filter-group"><p class="filter-heading">Strategy</p><div class="switch-list">
 <label class="check"><input id="savedTrail" type="checkbox" checked><strong>Enable TSL</strong></label>
@@ -136,15 +146,16 @@ def main():
     template=template[:a]+'''let report=null;
 const parameters=[['savedReward','risk_reward'],['savedBuffer','buffer_pct'],['savedPnlActivation','pnl_activation'],['savedPnlProfitStep','pnl_profit_step'],['savedPnlTrailStep','pnl_trail_step']];
 async function run(){const btn=$('run');btn.disabled=true;status('Loading saved report…');try{
- if(!report){const response=await fetch('site-data/report.json');if(!response.ok)throw new Error('Saved report unavailable.');report=await response.json();const s=report.variants.off.settings;$('startDate').value=s.start_date;$('endDate').value=s.end_date;for(const [id,key] of parameters)$(id).value=s[key];}
+ if(!report){const response=await fetch('site-data/report.json');if(!response.ok)throw new Error('Saved report unavailable.');report=await response.json();const s=report.variants.off.settings;if($('optionPosition').value!=='hedge'){$('startDate').value=s.start_date;$('endDate').value=s.end_date;}for(const [id,key] of parameters)$(id).value=s[key];}
  const start=$('startDate').value,end=$('endDate').value;if(!start||!end||start>end)throw new Error('Choose a valid date range.');
- const selected=Object.values(report.variants).find(v=>{const s=v.settings;return s.source==='python'&&start>=s.start_date&&end<=s.end_date&&s.trail===$('savedTrail').checked&&s.operator===$('operator').checked&&s.option_position===$('optionPosition').value&&s.pnl_trail===$('pnlTrail').checked&&!!s.risk_management===$('riskManagement').checked&&parameters.every(([id,name])=>!s.pnl_trail&&name.startsWith('pnl_')||($(id).value!==''&&$(id).validity.valid&&Number($(id).value)===Number(s[name])))});if(!selected)throw new Error('Results for these settings or dates are not available. Please contact the admin to run the backtest locally and publish the report.');current=selected.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end);currentSettings={...selected.settings,start_date:start,end_date:end};comparisonResults.clear();for(const variant of Object.values(report.variants)){const vs=variant.settings;if(vs.source==='python'&&start>=vs.start_date&&end<=vs.end_date)rememberResult({...vs,start_date:start,end_date:end},variant.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end));}page=1;$('download').disabled=false;draw();const incomplete=current.filter(r=>r.status!=='Complete').length;status(`Showing saved results. ${incomplete} trade(s) in the selected range have incomplete prices.`+(incomplete&&selected.warning?' '+selected.warning:''),!!incomplete);
+ const selected=Object.values(report.variants).find(v=>{const s=v.settings;return s.source==='python'&&start>=s.start_date&&end<=s.end_date&&s.trail===$('savedTrail').checked&&s.operator===$('operator').checked&&s.option_position===$('optionPosition').value&&(s.option_position!=='hedge'||Number(s.hedge_pct)===Number($('hedgePct').value))&&s.pnl_trail===$('pnlTrail').checked&&!!s.risk_management===$('riskManagement').checked&&parameters.every(([id,name])=>!s.pnl_trail&&name.startsWith('pnl_')||($(id).value!==''&&$(id).validity.valid&&Number($(id).value)===Number(s[name])))});if(!selected)throw new Error('Results for these settings or dates are not available. Please contact the admin to run the backtest locally and publish the report.');current=selected.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end);currentSettings={...selected.settings,start_date:start,end_date:end};$('logTitle').textContent=selected.settings.option_position==='hedge'?'Hedged option trade log':'Option trade log';$('logHint').textContent=selected.settings.option_position==='hedge'?'Both original contracts close together. Entry is net credit; exit is net debit. Results combine both legs, before charges and slippage.':'Entry and exit use the same strike, expiry and option type.';comparisonResults.clear();for(const variant of Object.values(report.variants)){const vs=variant.settings;if(vs.source==='python'&&start>=vs.start_date&&end<=vs.end_date)rememberResult({...vs,start_date:start,end_date:end},variant.trades.filter(r=>String(r.entry_time||'').slice(0,10)>=start&&String(r.entry_time||'').slice(0,10)<=end));}page=1;$('download').disabled=false;draw();const incomplete=current.filter(r=>r.status!=='Complete').length;status(`Showing saved results. ${incomplete} trade(s) in the selected range have incomplete prices.`+(incomplete&&selected.warning?' '+selected.warning:''),!!incomplete);
  }catch(e){current=[];currentSettings={};page=1;$('download').disabled=true;draw();for(const id of ['trades','wins','losses','points','pnl'])$(id).textContent='—';body.rows[0].cells[0].textContent='Results are unavailable for this selection.';status(e.message||'Unable to load saved report.',true)}finally{btn.disabled=false}}
 '''+template[b:]
     template=replace_once(template,"run($('fetch').checked)","run()")
     template=replace_once(template,"fetch('site-data/report.json')",f"fetch('site-data/report.json?v={report_version}')")
     template=replace_once(template,"['pnlActivation','pnlProfitStep','pnlTrailStep']","['savedPnlActivation','savedPnlProfitStep','savedPnlTrailStep']")
-    template=replace_once(template,'run(false);','run();')
+    template=template.replace('run(false)', 'run()')
+    template=replace_once(template,"if(hedge){previousDates=","if(hedge){$('savedTrail').checked=true;$('operator').checked=false;$('savedReward').value=6;$('savedBuffer').value=0.01;$('hedgePct').value=20;previousDates=")
     template=replace_once(template,'id="compareRun" hidden>Calculate comparisons', 'id="compareRun" hidden disabled>Calculate comparisons')
     template=replace_once(template,'Calculations use saved prices only; they do not fetch missing quotes. Run additional settings to add them to this session.', 'Showing published combinations only. Ask the admin to run and publish additional settings.')
     template=replace_once(template,'Comparison results are not available for this option position yet.', 'No published comparisons for this option position. Ask the admin to publish them.')

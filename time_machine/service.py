@@ -25,7 +25,14 @@ def calculate(settings, client_factory=None):
     pnl_enabled=settings.get('pnl_trail',False)
     risk_enabled=settings.get('risk_management',False)
     if source not in ('python','tradingview'): raise ValueError('Unknown trade source')
-    if position not in ('buy','sell'): raise ValueError('Unknown option position')
+    if position not in ('buy','sell','hedge'): raise ValueError('Unknown option position')
+    if position=='hedge' and (pnl_enabled or risk_enabled):
+        raise ValueError('Option hedging currently uses index exits; disable P&L TSL and risk management')
+    try:
+        hedge_pct=Decimal(str(settings.get('hedge_pct',20)))
+        if not hedge_pct.is_finite() or not 0<hedge_pct<100:raise ValueError()
+    except (ArithmeticError,ValueError,TypeError):
+        raise ValueError('Hedge percentage must be greater than 0 and less than 100')
     if not isinstance(trail,bool) or not isinstance(fetch,bool) or not isinstance(operator,bool) or not isinstance(pnl_enabled,bool) or not isinstance(risk_enabled,bool): raise ValueError('Switches must be true or false')
     try:
         pnl_activation=Decimal(str(settings.get('pnl_activation',1000)))
@@ -50,15 +57,18 @@ def calculate(settings, client_factory=None):
     if not bars: raise ValueError('No index candles available')
     latest=bars[-1].start.date()
     try:
-        start=date.fromisoformat(settings.get('start_date') or '2026-01-01')
-        end=date.fromisoformat(settings.get('end_date') or str(max(latest,datetime.now(ZoneInfo('Asia/Kolkata')).date())))
+        start=date.fromisoformat(settings.get('start_date') or ('2026-12-01' if position=='hedge' else '2026-01-01'))
+        end=date.fromisoformat(settings.get('end_date') or ('2026-12-12' if position=='hedge' else str(max(latest,datetime.now(ZoneInfo('Asia/Kolkata')).date()))))
     except (TypeError, ValueError): raise ValueError('Dates must use YYYY-MM-DD')
     if start>end: raise ValueError('Start date must be on or before end date')
+    if position=='hedge' and not date(2026,12,1)<=start<=end<=date(2026,12,12):
+        raise ValueError('Option hedging is available for 1–12 December 2026 only')
     atm={}
     for month in ('01','02','03','04','05','06','07','08','09','10','11','12'):
         path=ROOT/f'data/NIFTY_ATM_2026-{month}.csv'
         if path.exists(): atm.update(load_atm(path))
     opts={'cache_path': ROOT/'data/time_machine_option_quotes.csv','position':position}
+    if position=='hedge':opts['hedge_pct']=hedge_pct
     client=None; warning=''
     if fetch:
         with open(ROOT/'config.yaml') as f: config=yaml.safe_load(f)
@@ -115,7 +125,7 @@ def calculate(settings, client_factory=None):
             dt=datetime.fromisoformat(row[label+'_time']).replace(tzinfo=ZoneInfo('Asia/Kolkata'))
             snap=atm.get(int(dt.timestamp()))
             if label=='entry':
-                raw_lot=snap.get('meta.lotsize','') if snap else row.get('entry_lot_size','')
+                raw_lot=row.get('entry_lot_size','') if position=='hedge' else snap.get('meta.lotsize','') if snap else row.get('entry_lot_size','')
                 try:
                     lot=Decimal(str(raw_lot))
                     row['lot_size']=int(lot) if lot.is_finite() and lot>0 and lot==int(lot) else None
@@ -123,8 +133,11 @@ def calculate(settings, client_factory=None):
                     row['lot_size']=None
             index_close=row['index_entry'] if label=='entry' else row['exit_bar_close']
             row[label+'_spot_difference']=str(Decimal(snap['meta.spotPrice'])-Decimal(str(index_close))) if index_close is not None and snap and snap.get('meta.spotPrice') not in ('',None,'-') else ''
+    # The trial ends on Saturday 12 December; Friday is its final weekday.
+    if position=='hedge' and latest<min(end,date(2026,12,11)):
+        warning=(warning+' ' if warning else '')+f'Index history ends {latest}; later dates have not been backtested.'
     completed=sum(r['status']=='Complete' for r in rows)
-    return {'settings':{'source':source,'option_position':position,'trail':trail,'operator':operator,'risk_reward':rr,'buffer_pct':buffer_pct,'pnl_trail':pnl_enabled,'pnl_activation':float(pnl_activation),'pnl_profit_step':float(pnl_profit_step),'pnl_trail_step':float(pnl_trail_step),'risk_management':risk_enabled,'start_date':str(start),'end_date':str(end)},
+    return {'settings':{'source':source,'option_position':position,**({'hedge_pct':float(hedge_pct)} if position=='hedge' else {}),'trail':trail,'operator':operator,'risk_reward':rr,'buffer_pct':buffer_pct,'pnl_trail':pnl_enabled,'pnl_activation':float(pnl_activation),'pnl_profit_step':float(pnl_profit_step),'pnl_trail_step':float(pnl_trail_step),'risk_management':risk_enabled,'start_date':str(start),'end_date':str(end)},
             'candles':len(bars),'reference_candles':len(refs),'trades':rows,
             'complete_option_prices':completed,'incomplete_option_prices':len(rows)-completed,
             'pnl_tsl_exits':sum(r['exit_reason']=='P&L TSL' and r['status']=='Complete' for r in rows),

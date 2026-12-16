@@ -54,13 +54,16 @@ def save_cache(path, cache):
         if os.path.exists(tmp):os.unlink(tmp)
 
 
-def enrich(trades, atm_rows, calendar, client=None, cache_path=None, position='buy'):
+def enrich(trades, atm_rows, calendar, client=None, cache_path=None, position='buy', hedge_pct=20):
     """Match at bar-close times. Optional client gets entire historical chains.
 
     Entry locks strike, expiry and option type. Missing exact contract is never
     replaced by the current ATM strike. Source timestamps are not supplied.
     """
-    if position not in ('buy','sell'): raise ValueError('Unknown option position')
+    if position not in ('buy','sell','hedge'): raise ValueError('Unknown option position')
+    hedge_pct=Decimal(str(hedge_pct))
+    if not hedge_pct.is_finite() or not 0<hedge_pct<100:
+        raise ValueError('Hedge percentage must be greater than 0 and less than 100')
     memory={}; results=[]; request_count=0
     cache=read_cache(cache_path) if cache_path else {}
     def get_chain(dt, exp):
@@ -100,6 +103,15 @@ def enrich(trades, atm_rows, calendar, client=None, cache_path=None, position='b
         if not exp:
             out['status']='No verified expiry for entry date';results.append(out);continue
         stamp=int(entry.timestamp()); row=atm_rows.get(stamp)
+        if position=='hedge':
+            # Both legs must be chosen from a single full entry snapshot.
+            payload=get_chain(entry,exp)
+            row=None
+            if payload is not None:
+                try: row=extract(payload,entry,'NIFTY',datetime.fromisoformat(exp).date(),'ATM')[0]
+                except (ValueError,TypeError): pass
+            if row is None:
+                out['status']='Full entry chain unavailable for hedge selection';results.append(out);continue
         if row is None or row.get('expiry')!=exp:
             payload=get_chain(entry,exp)
             if payload is not None:
@@ -112,6 +124,52 @@ def enrich(trades, atm_rows, calendar, client=None, cache_path=None, position='b
         if p1 is None:
             out['status']='Entry premium unavailable';results.append(out);continue
         out['option_entry']=str(p1)
+        if position=='hedge':
+            out.update(short_entry=str(p1),short_exit='',short_points='',hedge_strike='',
+                       hedge_entry='',hedge_exit='',hedge_points='',hedge_target=str(p1*hedge_pct/100),
+                       hedge_pct=str(hedge_pct),hedge_actual_pct='',option_entry='')
+            if p1<=0:
+                out['status']='Positive short entry premium unavailable';results.append(out);continue
+            strike=Decimal(row['strike.Strikes']);field='PutLTP' if opt=='PE' else 'CallLTP'
+            candidates=[]
+            for item in payload['optionchaindata']:
+                k=valid_price(item.get('Strikes'));premium=valid_price(item.get(field))
+                if k is None or premium is None or premium<=0:continue
+                if (opt=='PE' and k<strike) or (opt=='CE' and k>strike):
+                    candidates.append((abs(premium-p1*hedge_pct/100),abs(k-strike),k,premium))
+            if not candidates:
+                out['status']='Eligible OTM hedge premium unavailable';results.append(out);continue
+            _,_,hedge_strike,hedge_entry=min(candidates)
+            out.update(hedge_strike=str(hedge_strike),hedge_entry=str(hedge_entry),
+                       hedge_actual_pct=str(hedge_entry/p1*100),option_entry=str(p1-hedge_entry))
+            def exact_exit(k):
+                key=(str(int(exit_.timestamp())),exp,k,opt)
+                saved=cache.get(key)
+                if saved is not None:
+                    value=valid_price(saved['price'])
+                    if value is not None:return value
+                chain=get_chain(exit_,exp)
+                if chain is not None:
+                    for item in chain['optionchaindata']:
+                        if valid_price(item.get('Strikes'))==k:
+                            value=valid_price(item.get(field))
+                            if value is not None and cache_path:
+                                cache[key]={'requested_timestamp':key[0],'expiry':exp,'strike':str(k),
+                                            'option_type':opt,'price':str(value),'provenance':'opstra snapshot'}
+                                save_cache(cache_path,cache)
+                            return value
+                return None
+            short_exit=exact_exit(strike);hedge_exit=exact_exit(hedge_strike)
+            if short_exit is not None:
+                out.update(short_exit=str(short_exit),short_points=str(p1-short_exit))
+            if hedge_exit is not None:
+                out.update(hedge_exit=str(hedge_exit),hedge_points=str(hedge_exit-hedge_entry))
+            if short_exit is None or hedge_exit is None:
+                out['status']='Original spread contract exit price unavailable'
+            else:
+                out.update(option_exit=str(short_exit-hedge_exit),
+                           option_points=str(p1-short_exit+hedge_exit-hedge_entry),status='Complete')
+            results.append(out);continue
         endstamp=int(exit_.timestamp()); exitrow=atm_rows.get(endstamp)
         strike=Decimal(row['strike.Strikes']); p2=None
         if exitrow and exitrow.get('expiry')==exp:
