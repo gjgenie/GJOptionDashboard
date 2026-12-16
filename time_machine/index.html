@@ -12,7 +12,7 @@
 <nav class="strategy-nav" aria-label="Strategies"><a href="index.html" aria-current="page">Index Time Machine</a><a href="weekly-strangle.html">Weekly Short Strangle</a><a href="icecream.html">Ice Cream Strategy</a></nav><div class="layout"><aside class="panel settings"><h2>Strategy settings</h2><form id="settings">
 <input id="tradeSource" type="hidden" value="python">
 <div class="filter-group"><p class="filter-heading">Trade setup</p><label class="field" for="optionPosition">Option<select id="optionPosition"><option value="buy">Buying</option><option value="sell">Selling</option><option value="hedge">Hedging</option></select></label>
-<div id="hedgeSettings" hidden><label class="field" for="hedgePct" style="margin-top:13px">Hedge premium (%)<input id="hedgePct" type="number" min="0.1" max="99.9" step="0.1" value="20" required></label><span class="hint">1–12 December 2026 · Sell ATM, buy the same-expiry OTM premium closest to the target. Equal lots; both legs close on the index exit. Ties choose the nearer strike. 12 December is Saturday; candles run through Friday 11 December.</span></div><div class="date-row"><label class="field" for="startDate">From<input id="startDate" type="date" required></label><label class="field" for="endDate">To<input id="endDate" type="date" value="2026-12-11" required></label></div>
+<div id="hedgeSettings" hidden><label class="field" for="hedgePct" style="margin-top:13px">Hedge premium (%)<input id="hedgePct" type="number" min="0.1" max="99.9" step="0.1" value="20" required></label><span class="hint">1–16 December 2026 · Sell ATM, buy the same-expiry OTM premium closest to the target. Equal lots; both legs close on the index exit. Ties choose the nearer strike. Index candle availability is shown in the report status.</span></div><div class="date-row"><label class="field" for="startDate">From<input id="startDate" type="date" required></label><label class="field" for="endDate">To<input id="endDate" type="date" value="2026-12-11" required></label></div>
 </div><div class="filter-group"><p class="filter-heading">Strategy</p><div class="switch-list">
 <label class="check"><input id="trail" type="checkbox" checked><strong>Enable TSL</strong></label>
 <label class="check"><input id="operator" type="checkbox"><strong>Enable Operator Mode</strong></label>
@@ -131,9 +131,9 @@ if(query.get('fetch')==='0' && $('fetch'))$('fetch').checked=false;
 let previousDates=null;
 function syncHedgeMode(){
  const hedge=$('optionPosition').value==='hedge';$('hedgeSettings').hidden=!hedge;
- if(hedge){previousDates={start:$('startDate').value,end:$('endDate').value};$('startDate').value='2026-12-01';$('endDate').value='2026-12-12'}
+ if(hedge){previousDates={start:$('startDate').value,end:$('endDate').value};$('startDate').value='2026-12-01';$('endDate').value='2026-12-16'}
  else if(previousDates){$('startDate').value=previousDates.start;$('endDate').value=previousDates.end;previousDates=null}
- for(const id of ['startDate','endDate']){if(hedge){$(id).min='2026-12-01';$(id).max='2026-12-12'}else{$(id).removeAttribute('min');$(id).removeAttribute('max')}}
+ for(const id of ['startDate','endDate']){if(hedge){$(id).min='2026-12-01';$(id).max='2026-12-16'}else{$(id).removeAttribute('min');$(id).removeAttribute('max')}}
  for(const id of ['pnlTrail','riskManagement']){if(hedge){$(id).dataset.previous=String($(id).checked);$(id).checked=false}else if($(id).dataset.previous!==undefined){$(id).checked=$(id).dataset.previous==='true';delete $(id).dataset.previous}$(id).disabled=hedge}
  syncPnlInputs();
 }

@@ -58,11 +58,11 @@ def calculate(settings, client_factory=None):
     latest=bars[-1].start.date()
     try:
         start=date.fromisoformat(settings.get('start_date') or ('2026-12-01' if position=='hedge' else '2026-01-01'))
-        end=date.fromisoformat(settings.get('end_date') or ('2026-12-12' if position=='hedge' else str(max(latest,datetime.now(ZoneInfo('Asia/Kolkata')).date()))))
+        end=date.fromisoformat(settings.get('end_date') or ('2026-12-16' if position=='hedge' else str(max(latest,datetime.now(ZoneInfo('Asia/Kolkata')).date()))))
     except (TypeError, ValueError): raise ValueError('Dates must use YYYY-MM-DD')
     if start>end: raise ValueError('Start date must be on or before end date')
-    if position=='hedge' and not date(2026,12,1)<=start<=end<=date(2026,12,12):
-        raise ValueError('Option hedging is available for 1–12 December 2026 only')
+    if position=='hedge' and not date(2026,12,1)<=start<=end<=date(2026,12,16):
+        raise ValueError('Option hedging is available for 1–16 December 2026 only')
     atm={}
     for month in ('01','02','03','04','05','06','07','08','09','10','11','12'):
         path=ROOT/f'data/NIFTY_ATM_2026-{month}.csv'
@@ -133,8 +133,7 @@ def calculate(settings, client_factory=None):
                     row['lot_size']=None
             index_close=row['index_entry'] if label=='entry' else row['exit_bar_close']
             row[label+'_spot_difference']=str(Decimal(snap['meta.spotPrice'])-Decimal(str(index_close))) if index_close is not None and snap and snap.get('meta.spotPrice') not in ('',None,'-') else ''
-    # The trial ends on Saturday 12 December; Friday is its final weekday.
-    if position=='hedge' and latest<min(end,date(2026,12,11)):
+    if position=='hedge' and latest<end:
         warning=(warning+' ' if warning else '')+f'Index history ends {latest}; later dates have not been backtested.'
     completed=sum(r['status']=='Complete' for r in rows)
     return {'settings':{'source':source,'option_position':position,**({'hedge_pct':float(hedge_pct)} if position=='hedge' else {}),'trail':trail,'operator':operator,'risk_reward':rr,'buffer_pct':buffer_pct,'pnl_trail':pnl_enabled,'pnl_activation':float(pnl_activation),'pnl_profit_step':float(pnl_profit_step),'pnl_trail_step':float(pnl_trail_step),'risk_management':risk_enabled,'start_date':str(start),'end_date':str(end)},
