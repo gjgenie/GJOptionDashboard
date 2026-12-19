@@ -71,3 +71,32 @@ def test_public_grid_changes_only_after_run(tmp_path):
         assert len(requests)==1
         assert not errors
         browser.close()
+
+
+def test_public_pivot_checkbox_applies_only_on_submit():
+    playwright=pytest.importorskip('playwright.sync_api')
+    variants=json.loads((ROOT/'site-data/report.json').read_text())['variants']
+    with playwright.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True);page=browser.new_page();errors=[]
+        page.on('pageerror',lambda e:errors.append(str(e)))
+        def route(r):
+            if 'site-data/report.json' in r.request.url:
+                r.fulfill(json={'variants':{k:variants[k] for k in ['off','hedge_december','pivot_hedge_0']}})
+            elif 'logo' in r.request.url:r.fulfill(body='',content_type='image/png')
+            else:r.fulfill(path=str(ROOT/'index.html'),content_type='text/html')
+        page.route('https://pivot.test/**',route)
+        page.goto('https://pivot.test/?position=hedge')
+        page.locator('#run').click()
+        page.wait_for_function("document.getElementById('trades').textContent==='23'")
+        before=page.locator('#body').inner_html()
+        page.locator('#pivotFilter').check()
+        assert page.locator('#body').inner_html()==before
+        page.locator('#run').click()
+        assert page.locator('#trades').inner_text()==str(len(variants['pivot_hedge_0']['trades']))
+        page.locator('#body .detail-button').first.click()
+        assert 'R1' in page.locator('#body .detail-row').first.inner_text()
+        page.locator('#savedBuffer').fill('0.03');page.locator('#run').click()
+        assert page.locator('#trades').inner_text()=='—'
+        assert 'not available' in page.locator('#status').inner_text()
+        assert not errors
+        browser.close()

@@ -43,10 +43,10 @@ def prepared_backtest(payload):
         start=payload.get('start_date');end=payload.get('end_date')
         if not start or not end or start>end or start<data['start_date'] or end>data['end_date']:return None
         defaults={'source':'python','option_position':'buy','trail':True,'operator':False,'risk_reward':6,
-                  'buffer_pct':0.01,'pnl_trail':False,'risk_management':False,'pnl_activation':1000,'pnl_profit_step':500,'pnl_trail_step':500}
+                  'buffer_pct':0.01,'pivot_filter':False,'pnl_trail':False,'risk_management':False,'pnl_activation':1000,'pnl_profit_step':500,'pnl_trail_step':500}
         for variant in data['variants']:
             settings=variant['settings']
-            if not all(payload.get(key,default)==settings.get(key,default if key=='risk_management' else None) for key,default in defaults.items()):continue
+            if not all(payload.get(key,default)==settings.get(key,default if key in ('risk_management','pivot_filter') else None) for key,default in defaults.items()):continue
             result=dict(variant);result['settings']={**settings,'start_date':start,'end_date':end}
             result['trades']=[row for row in variant['trades'] if start<=row['entry_time'][:10]<=end]
             result['complete_option_prices']=sum(row['status']=='Complete' for row in result['trades'])
@@ -72,18 +72,32 @@ def calculate_local_backtest(payload):
             return result
         return calculate(payload)
 
+def icecream_saved_comparisons():
+    data=json.loads((ROOT/'data/icecream_comparisons.json').read_text())
+    extra=ROOT/'data/icecream_pivot_comparisons.json'
+    minute=ROOT/'data/icecream_minute_comparisons.json'
+    if minute.exists():
+        more=json.loads(minute.read_text());data['variants'].extend(more['variants']);data['total']=len(data['variants'])
+    if extra.exists():
+        additional=json.loads(extra.read_text())
+        data['variants']=[*data['variants'],*additional.get('variants',[])]
+        data['total']=data.get('total',len(data['variants'])-len(additional.get('variants',[])))+additional.get('total',0)
+        data['completed']=len(data['variants'])
+    return data
+
+
 def prepared_icecream_backtest(payload):
     """Use saved scenarios for matching settings and dates, without changing prices."""
     path=ROOT/'data/icecream_comparisons.json'
     if not isinstance(payload,dict) or not path.exists():return None
     try:
-        data=json.loads(path.read_text());start=payload.get('start_date');end=payload.get('end_date')
+        data=icecream_saved_comparisons();start=payload.get('start_date');end=payload.get('end_date')
         if not start or not end or start>end:return None
-        defaults={'max_trades':20,'buffer':2,'stop':80,'target':80,'option_position':'buy'}
+        defaults={'max_trades':20,'buffer':2,'stop':80,'target':80,'option_position':'buy','pivot_filter':False,'pnl_trail':False,'minute_execution':False,'pnl_activation':1000,'pnl_profit_step':500,'pnl_trail_step':500}
         for variant in data['variants']:
             settings=variant['settings']
             if not (settings['start_date']<=start<=end<=settings['end_date']):continue
-            if not all(payload.get(k,default)==settings.get(k) for k,default in defaults.items()):continue
+            if not all(payload.get(k,default)==settings.get(k,default) for k,default in defaults.items()):continue
             result=dict(variant);result['settings']={**settings,'start_date':start,'end_date':end}
             result['trades']=[row for row in variant['trades'] if start<=row['entry_time'][:10]<=end]
             result['incomplete_option_prices']=sum(row.get('snapshot_status',row['status'])!='Complete' for row in result['trades'])
@@ -116,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/icecream-comparisons':
             prepared=ROOT/'data/icecream_comparisons.json'
             if not prepared.exists():self.send(404,b'{"error":"No prepared comparisons yet"}','application/json');return
-            self.send(200,prepared.read_bytes(),'application/json');return
+            self.send(200,json.dumps(icecream_saved_comparisons(),allow_nan=False).encode(),'application/json');return
         if path == '/api/prepared-comparisons':
             prepared=ROOT/'site-data/prepared-comparisons.json'
             if not prepared.exists():self.send(404,b'{"error":"No prepared comparisons yet"}','application/json');return

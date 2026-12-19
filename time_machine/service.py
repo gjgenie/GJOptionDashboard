@@ -10,6 +10,7 @@ from time_machine.prices import load_atm, enrich
 from time_machine.tradingview import load_tradingview
 from time_machine.pnl_trail import PnlTrail
 from time_machine.cycle_risk import CycleRiskMonitor
+from time_machine.pivots import daily_pivots, allows_entry
 from opstra_client import Client, StopCollection
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +25,9 @@ def calculate(settings, client_factory=None):
     position=settings.get('option_position','buy')
     pnl_enabled=settings.get('pnl_trail',False)
     risk_enabled=settings.get('risk_management',False)
+    pivot_enabled=settings.get('pivot_filter',False)
+    if not isinstance(pivot_enabled,bool):raise ValueError('Pivot filter must be true or false')
+    if pivot_enabled and source!='python':raise ValueError('Pivot entry filter requires the Python backtest')
     if source not in ('python','tradingview'): raise ValueError('Unknown trade source')
     if position not in ('buy','sell','hedge'): raise ValueError('Unknown option position')
     if position=='hedge' and (pnl_enabled or risk_enabled):
@@ -53,6 +57,7 @@ def calculate(settings, client_factory=None):
     for month in ('01','02','03','04','05','06','07','08','09','10','11','12'):
         path=ROOT/f'data/index_source/NIFTY50_1min_2026-{month}.csv'
         if path.exists(): bars.extend(load_5m(path))
+    pivots=daily_pivots(bars,ROOT/'calendar_backtest.csv') if pivot_enabled else {}
     bars=tradingview_comparison_bars(bars)
     if not bars: raise ValueError('No index candles available')
     latest=bars[-1].start.date()
@@ -86,7 +91,10 @@ def calculate(settings, client_factory=None):
     if source=='tradingview':
         trades=load_tradingview(ROOT/'data/tradingview_trades.csv');refs=[]
     else:
-        trades, refs=run(bars, buffer_pct=buffer_pct, risk_reward=rr, trail=trail, operator=operator,pnl_exit=tracker,risk_control=risk_control)
+        entry_filter=(lambda direction,bar:allows_entry(pivots.get(bar.start.date()),direction,bar.close)) if pivot_enabled else None
+        trades, refs=run(bars, buffer_pct=buffer_pct, risk_reward=rr, trail=trail, operator=operator,pnl_exit=tracker,risk_control=risk_control,entry_filter=entry_filter)
+        if pivot_enabled:
+            for trade in trades:trade.update(pivots[trade['entry_time'].date()])
     # Run the full history first: the cycle anchor and position state need prior bars.
     trades=[trade for trade in trades if start <= trade['entry_time'].date() <= end]
     args=(trades, atm, ROOT/'calendar_backtest.csv')
@@ -135,8 +143,11 @@ def calculate(settings, client_factory=None):
             row[label+'_spot_difference']=str(Decimal(snap['meta.spotPrice'])-Decimal(str(index_close))) if index_close is not None and snap and snap.get('meta.spotPrice') not in ('',None,'-') else ''
     if position=='hedge' and latest<end:
         warning=(warning+' ' if warning else '')+f'Index history ends {latest}; later dates have not been backtested.'
+    if pivot_enabled:
+        unavailable=sorted({b.start.date() for b in bars if start<=b.start.date()<=end and b.start.date() not in pivots})
+        if unavailable:warning=(warning+' ' if warning else '')+f'Pivot filter blocked entries on {len(unavailable)} session(s) with unavailable previous-session data: '+', '.join(map(str,unavailable))+'.'
     completed=sum(r['status']=='Complete' for r in rows)
-    return {'settings':{'source':source,'option_position':position,**({'hedge_pct':float(hedge_pct)} if position=='hedge' else {}),'trail':trail,'operator':operator,'risk_reward':rr,'buffer_pct':buffer_pct,'pnl_trail':pnl_enabled,'pnl_activation':float(pnl_activation),'pnl_profit_step':float(pnl_profit_step),'pnl_trail_step':float(pnl_trail_step),'risk_management':risk_enabled,'start_date':str(start),'end_date':str(end)},
+    return {'settings':{'source':source,'pivot_filter':pivot_enabled,'option_position':position,**({'hedge_pct':float(hedge_pct)} if position=='hedge' else {}),'trail':trail,'operator':operator,'risk_reward':rr,'buffer_pct':buffer_pct,'pnl_trail':pnl_enabled,'pnl_activation':float(pnl_activation),'pnl_profit_step':float(pnl_profit_step),'pnl_trail_step':float(pnl_trail_step),'risk_management':risk_enabled,'start_date':str(start),'end_date':str(end)},
             'candles':len(bars),'reference_candles':len(refs),'trades':rows,
             'complete_option_prices':completed,'incomplete_option_prices':len(rows)-completed,
             'pnl_tsl_exits':sum(r['exit_reason']=='P&L TSL' and r['status']=='Complete' for r in rows),

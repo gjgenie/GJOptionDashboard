@@ -96,7 +96,7 @@ def operator_states(bars):
     return result
 
 
-def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False, pnl_exit=None, risk_control=None):
+def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False, pnl_exit=None, risk_control=None, entry_filter=None):
     """Return index trades and cycle reference bars. Times are IST naive.
 
     Implements NIFTY's 33-bar cycle, monthly window anchor, breakout/retrace,
@@ -159,13 +159,13 @@ def run(bars, buffer_pct=0.01, risk_reward=6.0, trail=True, operator=False, pnl_
         # The original submits market orders on the confirmed bar, not stop orders.
         new_entry=False
         if not locked and not cycle and not exit_bar and signal_session and pos is None and (risk_control is None or risk_control.can_enter(b.start.date())):
-            if (buy_direct or buy_ret) and (not operator or operator_by_bar[i]=='Buy on Dip'):
+            if (buy_direct or buy_ret) and (not operator or operator_by_bar[i]=='Buy on Dip') and (entry_filter is None or entry_filter('BUY',b)):
                 trigger=(buy_high if buy_direct else buy_retrace_high)*(1+buffer_pct/100)
                 stop=min(low_swing,ref_low); risk=trigger-stop
                 if risk>0:
                     pos={'direction':'BUY','reference_candle':ref_time,'signal_candle':bars[buy_bar].start,'entry_candle':b.start,'entry_time':b.start+timedelta(minutes=5),'index_entry':b.close,'trigger_level':trigger,'stop':stop,'initial_stop':stop,'risk':risk,'target':trigger+risk_reward*risk,'t_hits':[False]*5}
                     new_entry=True;buy_break=buy_retrace=sell_break=sell_retrace=False
-            elif (sell_direct or sell_ret) and (not operator or operator_by_bar[i]=='Sell on Rise'):
+            elif (sell_direct or sell_ret) and (not operator or operator_by_bar[i]=='Sell on Rise') and (entry_filter is None or entry_filter('SELL',b)):
                 trigger=(sell_low if sell_direct else sell_retrace_low)*(1-buffer_pct/100)
                 stop=max(high_swing,ref_high);risk=stop-trigger
                 if risk>0:
